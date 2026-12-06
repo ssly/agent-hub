@@ -66,8 +66,11 @@ function textOf(content) {
   return "";
 }
 
-function sessionIdOf(ctx) {
+function sessionIdOf(event, ctx) {
   try {
+    if (typeof event?.sessionId === "string" && event.sessionId.trim()) {
+      return event.sessionId.trim();
+    }
     const id = ctx?.sessionManager?.getSessionId?.();
     if (typeof id === "string" && id.trim()) return id.trim();
   } catch {
@@ -76,18 +79,15 @@ function sessionIdOf(ctx) {
   return undefined;
 }
 
-function baseFields(ctx) {
+function baseFields(ctx, event) {
   return {
-    sessionId: sessionIdOf(ctx),
+    sessionId: sessionIdOf(event, ctx),
     cwd: typeof ctx?.cwd === "string" ? ctx.cwd : undefined,
   };
 }
 
-// The `input` payload's prompt field is not formally documented; probe the
-// documented-adjacent shapes (string content, block array, .text) and give
-// up silently rather than planting an empty row.
 function promptOf(event) {
-  const candidates = [event?.content, event?.message?.content, event?.text, event?.prompt];
+  const candidates = [event?.prompt, event?.content, event?.message?.content, event?.text];
   for (const candidate of candidates) {
     const text = textOf(candidate);
     if (text) return text;
@@ -95,40 +95,55 @@ function promptOf(event) {
   return undefined;
 }
 
+function lastAssistantMessage(messages) {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg && msg.role === "assistant") return msg;
+  }
+  return undefined;
+}
+
 export default function agentHubOmpMonitor(pi) {
-  // Never register more than once per session (defensive; omp reloads
-  // extensions with an mtime cache-buster during dev).
-  pi.on("input", async (event, ctx) => {
+  // before_agent_start fires across tui, rpc, and print modes when a turn starts.
+  pi.on("before_agent_start", async (event, ctx) => {
     try {
       const prompt = promptOf(event);
       if (!prompt) return;
-      const base = baseFields(ctx);
+      const base = baseFields(ctx, event);
       emit("UserPromptSubmit", { ...base, userPrompt: prompt });
     } catch {
       // ignore
     }
   });
 
-  // message_end fires per assistant message inside one generation; it only
-  // fills the reply text — the turn state is owned by turn_end.
+  // message_end streams intermediate assistant text without closing the turn.
   pi.on("message_end", async (event, ctx) => {
     try {
       const message = event?.message ?? event;
       if (!message || message.role !== "assistant") return;
       const reply = textOf(message.content);
       if (!reply) return;
-      emit("AssistantResponse", { ...baseFields(ctx), assistantReply: reply });
+      emit("AssistantResponse", { ...baseFields(ctx, event), assistantReply: reply });
     } catch {
       // ignore
     }
   });
 
-  // The only turn-boundary signal: gray/ended + final reply.
-  pi.on("turn_end", async (event, ctx) => {
+  // agent_end marks the outer agent turn boundary; skip chained continuations.
+  pi.on("agent_end", async (event, ctx) => {
     try {
-      const message = event?.message ?? event;
-      emit("Stop", {
-        ...baseFields(ctx),
+      if (event?.willContinue) return;
+      const message = lastAssistantMessage(event?.messages);
+      const stopReason = message?.stopReason;
+      const hookEventName =
+        stopReason === "aborted"
+          ? "Interrupted"
+          : stopReason === "error"
+            ? "StopFailure"
+            : "Stop";
+      emit(hookEventName, {
+        ...baseFields(ctx, event),
         assistantReply: textOf(message?.content) || undefined,
       });
     } catch {
@@ -140,7 +155,7 @@ export default function agentHubOmpMonitor(pi) {
   // wrapper; never block — returning undefined keeps omp's own flow.
   pi.on("tool_approval_requested", async (event, ctx) => {
     try {
-      emit("PermissionRequest", baseFields(ctx));
+      emit("PermissionRequest", baseFields(ctx, event));
     } catch {
       // ignore
     }
@@ -148,7 +163,7 @@ export default function agentHubOmpMonitor(pi) {
 
   pi.on("tool_approval_resolved", async (event, ctx) => {
     try {
-      emit("PermissionResult", baseFields(ctx));
+      emit("PermissionResult", baseFields(ctx, event));
     } catch {
       // ignore
     }

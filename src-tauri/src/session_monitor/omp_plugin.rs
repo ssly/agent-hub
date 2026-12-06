@@ -101,7 +101,7 @@ pub fn omp_hook_status() -> Result<HookStatus, String> {
         installed,
         config_path: dir.display().to_string(),
         command: EXTENSION_DIR_NAME.to_string(),
-        managed_handler_count: if installed { 1 } else { 0 },
+        managed_handler_count: if marker != "missing" { 1 } else { 0 },
         issue,
     })
 }
@@ -162,7 +162,13 @@ mod tests {
         assert!(EXTENSION_INDEX.contains("sessionId"));
         assert!(EXTENSION_INDEX.contains("UserPromptSubmit"));
         assert!(EXTENSION_INDEX.contains("AssistantResponse"));
+        assert!(EXTENSION_INDEX.contains("before_agent_start"));
+        assert!(EXTENSION_INDEX.contains("agent_end"));
+        assert!(EXTENSION_INDEX.contains("Interrupted"));
+        assert!(EXTENSION_INDEX.contains("StopFailure"));
         assert!(EXTENSION_INDEX.contains("Stop"));
+        assert!(EXTENSION_INDEX.contains("tool_approval_requested"));
+        assert!(EXTENSION_INDEX.contains("tool_approval_resolved"));
         assert!(EXTENSION_INDEX.contains("PermissionRequest"));
         assert!(EXTENSION_INDEX.contains("PermissionResult"));
         assert!(EXTENSION_INDEX.contains("Never surface monitor I/O"));

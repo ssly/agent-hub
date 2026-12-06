@@ -49,23 +49,19 @@ const ANTIGRAVITY_HOOK_NAME: &str = "agent-hub";
 /// lifecycle boundaries (start, finish, block/waiting, failure/abort).
 fn managed_events(agent: AgentKind) -> &'static [&'static str] {
     match agent {
-        AgentKind::Codex => &[USER_PROMPT_SUBMIT, STOP, PERMISSION_REQUEST],
+        AgentKind::Codex => &[USER_PROMPT_SUBMIT, STOP, PERMISSION_REQUEST, INTERRUPT],
         AgentKind::Claude => &[
             USER_PROMPT_SUBMIT,
             STOP,
             STOP_FAILURE,
             PERMISSION_REQUEST,
         ],
-        // Grok's SubagentStart names sub-agent child sessions so capture can
-        // drop their events (they would plant permanently-running phantom
-        // rows). Notification (matcher permission_prompt) is the wait signal.
-        // StopCancelled is Grok's "declined permission / interrupt" stand-in for Stop.
+        // Grok 1.0+ attaches subagentType directly on subagent payloads so
+        // capture drops them inline without SubagentStart/SubagentStop.
         AgentKind::Grok => &[
             USER_PROMPT_SUBMIT,
             STOP,
             STOP_FAILURE,
-            SUBAGENT_START,
-            SUBAGENT_STOP,
             NOTIFICATION,
             STOP_CANCELLED,
         ],
@@ -93,16 +89,9 @@ fn managed_events(agent: AgentKind) -> &'static [&'static str] {
         // ZCode snapshots hook config at session start; its managed events
         // take no matcher.
         AgentKind::ZCode => &[USER_PROMPT_SUBMIT, STOP, PERMISSION_REQUEST],
-        AgentKind::Workbuddy => &[
-            USER_PROMPT_SUBMIT,
-            STOP,
-            STOP_FAILURE,
-            PERMISSION_REQUEST,
-        ],
+        AgentKind::Workbuddy => &[USER_PROMPT_SUBMIT, STOP, PERMISSION_REQUEST],
         AgentKind::Antigravity => &[ANTIGRAVITY_PRE_INVOCATION, ANTIGRAVITY_STOP],
-        // Kiro: UserPromptSubmit + Stop. Install writes BOTH:
-        // - ~/.kiro/hooks/agent-hub.json (CLI 3.0 / IDE 1.0 KAS v2 standalone)
-        // - camelCase hooks inside ~/.kiro/agents/*.json (CLI 2.x agent-embedded)
+        // Kiro V3 standalone hooks (~/.kiro/hooks/agent-hub.json).
         AgentKind::Kiro => &[USER_PROMPT_SUBMIT, STOP],
         // DSH has no command-hook file; install is a Cordis plugin (dsh_plugin.rs).
         AgentKind::Dsh => &[],
@@ -112,9 +101,6 @@ fn managed_events(agent: AgentKind) -> &'static [&'static str] {
         AgentKind::Opencode => &[],
     }
 }
-
-/// CLI 2.x agent-config event keys (camelCase map under `hooks`).
-const KIRO_AGENT_EVENTS: &[&str] = &["userPromptSubmit", "stop"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookAction {
@@ -386,31 +372,7 @@ pub fn preview_hook_change(
     }
     if agent == AgentKind::Kiro {
         let after = kiro_render_after(action, &command, &before)?;
-        // Preview covers the global standalone file; agent-embedded injection
-        // is applied alongside install/uninstall (see apply_hook_change).
-        let mut preview = build_preview(action, &path, &command, &before, &after);
-        if let Ok(files) = kiro_agent_files() {
-            if !files.is_empty() {
-                let names: Vec<String> = files.iter().map(|p| kiro_agent_label(p)).collect();
-                preview.config_path =
-                    format!("{} + agents: {}", preview.config_path, names.join(", "));
-                let note = match action {
-                    HookAction::Install => format!(
-                        "# Also injects agent-embedded hooks into: {}",
-                        names.join(", ")
-                    ),
-                    HookAction::Uninstall => format!(
-                        "# Also removes agent-embedded hooks from: {}",
-                        names.join(", ")
-                    ),
-                };
-                preview.diff_lines.push(HookDiffLine {
-                    tag: "context".to_string(),
-                    content: note,
-                });
-            }
-        }
-        return Ok(preview);
+        return Ok(build_preview(action, &path, &command, &before, &after));
     }
     let after = render_after(agent, action, &path, &command, arg, &before)?;
     Ok(build_preview(action, &path, &command, &before, &after))
@@ -463,11 +425,6 @@ pub fn apply_hook_change(
         }
         let write_path = resolve_write_target(&path)?;
         atomic_write(agent, &write_path, after.as_bytes(), expected_before_hash)?;
-    }
-    // Kiro CLI 2.x only runs agent-embedded hooks; always sync those too.
-    if agent == AgentKind::Kiro {
-        let agent_command = kiro_agent_command(arg)?;
-        kiro_sync_agent_hooks(action, &agent_command)?;
     }
     get_hook_status(agent)
 }
@@ -870,7 +827,12 @@ fn codex_untrusted_events(
         .and_then(toml::Value::as_table);
     let base = config_path.display().to_string();
     let mut missing = Vec::new();
-    for (event, label) in [(USER_PROMPT_SUBMIT, "user_prompt_submit"), (STOP, "stop")] {
+    for (event, label) in [
+        (USER_PROMPT_SUBMIT, "user_prompt_submit"),
+        (STOP, "stop"),
+        (PERMISSION_REQUEST, "permission_request"),
+        (INTERRUPT, "interrupt"),
+    ] {
         let Some((group, handler)) = managed_handler_position(root, event) else {
             continue;
         };
@@ -1267,7 +1229,8 @@ fn zcode_hook_status() -> Result<HookStatus, String> {
         && events
             .iter()
             .all(|event| managed.iter().filter(|(name, _)| name == event).count() == 1)
-        && managed.iter().all(|(_, cmd)| cmd == &executable);
+        && managed.iter().all(|(_, cmd)| cmd == &executable)
+        && zcode_managed_timeouts_match(&root, 10_000);
     let issue = if installed && !zcode_hooks_enabled(&root) {
         // Like Claude's disableAllHooks: an installed-but-disabled hook looks
         // broken, so surface the master switch.
@@ -1324,6 +1287,29 @@ fn zcode_managed_entries(root: &Value) -> Vec<(String, String)> {
                 .map(|command| (event.to_string(), command.to_string()))
         })
         .collect()
+}
+
+fn zcode_managed_timeouts_match(root: &Value, expected_timeout_ms: u64) -> bool {
+    let Some(handlers) = root
+        .get("hooks")
+        .and_then(|hooks| hooks.get("events"))
+        .and_then(Value::as_object)
+        .map(|events| {
+            events
+                .values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+                .flatten()
+                .filter(|handler| is_zcode_managed_handler(handler))
+        })
+    else {
+        return false;
+    };
+    handlers
+        .collect::<Vec<_>>()
+        .into_iter()
+        .all(|handler| handler.get("timeoutMs").and_then(Value::as_u64) == Some(expected_timeout_ms))
 }
 
 fn is_zcode_managed_handler(handler: &Value) -> bool {
@@ -1387,6 +1373,7 @@ fn zcode_render_after(
                     "type": "process",
                     "command": executable,
                     "args": [ZCODE_HOOK_ARG],
+                    "timeoutMs": 10_000,
                     "enabled": true
                 }]
             }));
@@ -1599,33 +1586,25 @@ fn remove_antigravity_managed_entry(root: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Kiro dual install surface:
-///
-/// 1. **Standalone (CLI 3.0 / IDE 1.0 KAS v2)** — `~/.kiro/hooks/agent-hub.json`
-///    with PascalCase triggers (`UserPromptSubmit` / `Stop`). Schema is still
-///    tagged `version: "v1"` in Kiro's own loader.
-/// 2. **Agent-embedded (CLI 2.x)** — camelCase map under each
-///    `~/.kiro/agents/*.json` (`userPromptSubmit` / `stop`). Built-in agents
-///    like `kiro_default` have no editable JSON; users must run a custom
-///    agent (or `agent set-default`) for CLI 2.x monitoring.
-///
-/// Global path alone is NOT enough for kiro-cli 2.x with the default agent —
-/// verified against 2.15.1: agent-embedded hooks fire; global standalone does
-/// not on that path.
+/// Kiro standalone hook (CLI 3.0 / IDE 1.0 KAS v2): `~/.kiro/hooks/agent-hub.json`
+/// with PascalCase triggers (`UserPromptSubmit` / `Stop`). Schema is tagged
+/// `version: "v1"` in Kiro's loader.
 fn kiro_hook_status() -> Result<HookStatus, String> {
     let path = config_path(AgentKind::Kiro)?;
     let arg = hook_arg(AgentKind::Kiro)?;
     let command = expected_command(arg)?;
-    let agent_command = kiro_agent_command(arg)?;
-    let (global_ok, global_count) = kiro_global_status(&path, arg, &command)?;
-    let agent_report = kiro_agent_hook_report(arg, &agent_command)?;
-    let agents_ok = agent_report.missing.is_empty();
-    let installed = global_ok && agents_ok;
-    let managed_handler_count = global_count + agent_report.managed_count;
-    let issue = kiro_status_issue(installed, global_ok, global_count, &agent_report);
+    let (installed, managed_handler_count) = kiro_global_status(&path, arg, &command)?;
+    let issue = if !installed && managed_handler_count > 0 {
+        Some(format!(
+            "{} Hook 为旧版本，请点击「重置 Hook」。",
+            agent_label(AgentKind::Kiro)
+        ))
+    } else {
+        None
+    };
     Ok(HookStatus {
         installed,
-        config_path: kiro_status_path_label(&path, &agent_report),
+        config_path: path.display().to_string(),
         command,
         managed_handler_count,
         issue,
@@ -1653,94 +1632,6 @@ fn kiro_global_status(path: &Path, arg: &str, command: &str) -> Result<(bool, us
     Ok((ok, managed.len()))
 }
 
-struct KiroAgentHookReport {
-    /// Agent config files under ~/.kiro/agents that we scanned.
-    total_files: usize,
-    /// Number of managed command entries found (across all agents/events).
-    managed_count: usize,
-    /// Agent file basenames still missing a correct managed hook.
-    missing: Vec<String>,
-}
-
-fn kiro_agent_hook_report(arg: &str, agent_command: &str) -> Result<KiroAgentHookReport, String> {
-    let files = kiro_agent_files()?;
-    let mut managed_count = 0;
-    let mut missing = Vec::new();
-    for path in &files {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(_) => {
-                missing.push(path.display().to_string());
-                continue;
-            }
-        };
-        if content.trim().is_empty() {
-            missing.push(kiro_agent_label(path));
-            continue;
-        }
-        let root = match parse_root(&content, path) {
-            Ok(root) => root,
-            Err(_) => {
-                missing.push(kiro_agent_label(path));
-                continue;
-            }
-        };
-        let entries = kiro_agent_managed_entries(&root, arg);
-        managed_count += entries.len();
-        let complete = KIRO_AGENT_EVENTS.iter().all(|event| {
-            entries
-                .iter()
-                .any(|(name, cmd)| name == event && kiro_command_matches(cmd, arg, agent_command))
-        });
-        if !complete {
-            missing.push(kiro_agent_label(path));
-        }
-    }
-    Ok(KiroAgentHookReport {
-        total_files: files.len(),
-        managed_count,
-        missing,
-    })
-}
-
-fn kiro_status_path_label(global: &Path, report: &KiroAgentHookReport) -> String {
-    if report.total_files == 0 {
-        global.display().to_string()
-    } else {
-        format!(
-            "{} + ~/.kiro/agents/*.json ({} agents)",
-            global.display(),
-            report.total_files
-        )
-    }
-}
-
-fn kiro_status_issue(
-    installed: bool,
-    global_ok: bool,
-    global_count: usize,
-    report: &KiroAgentHookReport,
-) -> Option<String> {
-    if installed {
-        // Short usage tip: global hooks cover CLI 3.0 / IDE; 2.x default needs
-        // the agent-embedded half (already installed when `installed` is true).
-        return Some("支持 CLI 3.0 / IDE。CLI 3.0 请用 `kiro-cli --v3` 启动。".to_string());
-    }
-    if !report.missing.is_empty() {
-        return Some(format!(
-            "Hook 配置不完整（{}），请点击「重置 Hook」。",
-            report.missing.join(", ")
-        ));
-    }
-    if !global_ok && global_count > 0 {
-        return Some(format!(
-            "{} Hook 为旧版本，请点击「重置 Hook」。",
-            agent_label(AgentKind::Kiro)
-        ));
-    }
-    None
-}
-
 fn kiro_managed_entries(root: &Value, arg: &str) -> Vec<(String, String)> {
     root.get("hooks")
         .and_then(Value::as_array)
@@ -1758,88 +1649,6 @@ fn kiro_managed_entries(root: &Value, arg: &str) -> Vec<(String, String)> {
             Some((trigger, command.to_string()))
         })
         .collect()
-}
-
-/// Command string written into agent-embedded hooks (double-quoted path, matches
-/// Clawd / community agent configs).
-fn kiro_agent_command(arg: &str) -> Result<String, String> {
-    let path = expected_executable()?.replace('"', "");
-    Ok(format!("\"{path}\" {arg}"))
-}
-
-fn kiro_command_matches(cmd: &str, arg: &str, preferred: &str) -> bool {
-    if cmd == preferred {
-        return true;
-    }
-    // Accept either quoting style as long as the hook arg and executable path match.
-    if !cmd.split_whitespace().any(|part| part == arg) {
-        return false;
-    }
-    let Ok(exe) = expected_executable() else {
-        return false;
-    };
-    cmd.contains(exe.trim_matches(|c| c == '\'' || c == '"'))
-}
-
-fn kiro_agents_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
-    Ok(home.join(".kiro").join("agents"))
-}
-
-fn kiro_agent_files() -> Result<Vec<PathBuf>, String> {
-    let dir = kiro_agents_dir()?;
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-    let entries =
-        fs::read_dir(&dir).map_err(|error| format!("unable to read {}: {error}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("unable to list {}: {error}", dir.display()))?;
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-        // Skip examples / non-agent templates.
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if name.ends_with(".example") || name.contains("example") {
-            continue;
-        }
-        files.push(path);
-    }
-    files.sort();
-    Ok(files)
-}
-
-fn kiro_agent_label(path: &Path) -> String {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_else(|| path.to_str().unwrap_or("agent"))
-        .to_string()
-}
-
-fn kiro_agent_managed_entries(root: &Value, arg: &str) -> Vec<(String, String)> {
-    let Some(hooks) = root.get("hooks").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for event in KIRO_AGENT_EVENTS {
-        let Some(arr) = hooks.get(*event).and_then(Value::as_array) else {
-            continue;
-        };
-        for entry in arr {
-            let Some(cmd) = entry.get("command").and_then(Value::as_str) else {
-                continue;
-            };
-            if cmd.split_whitespace().any(|part| part == arg) {
-                out.push(((*event).to_string(), cmd.to_string()));
-            }
-        }
-    }
-    out
 }
 
 fn kiro_render_after(action: HookAction, command: &str, before: &str) -> Result<String, String> {
@@ -1897,126 +1706,6 @@ fn kiro_render_after(action: HookAction, command: &str, before: &str) -> Result<
         .map_err(|error| format!("unable to serialize Kiro hook file: {error}"))?;
     rendered.push('\n');
     Ok(rendered)
-}
-
-/// Inject or remove Agent Hub hooks from every custom agent under
-/// `~/.kiro/agents/*.json`. Foreign hooks (Clawd, user scripts) are preserved.
-fn kiro_sync_agent_hooks(action: HookAction, agent_command: &str) -> Result<(), String> {
-    let files = kiro_agent_files()?;
-    for path in files {
-        let before = read_existing(&path)?;
-        if before.trim().is_empty() && action == HookAction::Uninstall {
-            continue;
-        }
-        let after = kiro_render_agent_after(action, agent_command, &before, &path)?;
-        if before == after {
-            continue;
-        }
-        if action == HookAction::Install {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("unable to create {}: {error}", parent.display()))?;
-            }
-        }
-        let write_path = resolve_write_target(&path)?;
-        // Agent files are multi-target; skip the single-file before_hash race
-        // check (global file still uses it). Write atomically.
-        kiro_atomic_write_agent(&write_path, after.as_bytes())?;
-    }
-    Ok(())
-}
-
-fn kiro_render_agent_after(
-    action: HookAction,
-    agent_command: &str,
-    before: &str,
-    path: &Path,
-) -> Result<String, String> {
-    let mut root = if before.trim().is_empty() {
-        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("agent");
-        json!({ "name": name, "hooks": {} })
-    } else {
-        parse_root(before, path)?
-    };
-    let root_object = root
-        .as_object_mut()
-        .ok_or_else(|| format!("{} root is not an object", path.display()))?;
-    let hooks_value = root_object
-        .entry("hooks".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let hooks = hooks_value.as_object_mut().ok_or_else(|| {
-        format!(
-            "{} hooks 字段必须是对象，已停止变更以保护原配置。",
-            path.display()
-        )
-    })?;
-
-    for event in KIRO_AGENT_EVENTS {
-        let arr_value = hooks
-            .entry((*event).to_string())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        let arr = arr_value.as_array_mut().ok_or_else(|| {
-            format!(
-                "{} hooks.{} 必须是数组，已停止变更以保护原配置。",
-                path.display(),
-                event
-            )
-        })?;
-        arr.retain(|entry| {
-            let Some(cmd) = entry.get("command").and_then(Value::as_str) else {
-                return true;
-            };
-            !cmd.split_whitespace().any(|part| part == KIRO_HOOK_ARG)
-        });
-        if action == HookAction::Install {
-            arr.insert(0, json!({ "command": agent_command }));
-        }
-        if arr.is_empty() {
-            hooks.remove(*event);
-        }
-    }
-    if hooks.is_empty() {
-        // Keep an empty object rather than deleting the key — matches kiro
-        // example agents and avoids surprising schema diffs for users.
-        *hooks_value = Value::Object(Map::new());
-    }
-
-    let mut rendered = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("unable to serialize {}: {error}", path.display()))?;
-    rendered.push('\n');
-    Ok(rendered)
-}
-
-fn kiro_atomic_write_agent(path: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
-    let temp_path = parent.join(format!(".agent-hub-kiro-agent-{}.tmp", Uuid::new_v4()));
-    let existing_permissions = fs::metadata(path)
-        .ok()
-        .map(|metadata| metadata.permissions());
-    let mut temp = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp_path)
-        .map_err(|error| format!("unable to create temporary agent config: {error}"))?;
-    if let Some(permissions) = existing_permissions {
-        if let Err(error) = fs::set_permissions(&temp_path, permissions) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "unable to preserve agent config permissions: {error}"
-            ));
-        }
-    }
-    if let Err(error) = temp.write_all(content).and_then(|_| temp.sync_all()) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("unable to persist temporary agent config: {error}"));
-    }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("unable to replace {}: {error}", path.display()));
-    }
-    Ok(())
 }
 
 fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
@@ -2138,7 +1827,7 @@ mod tests {
         .unwrap();
         let root: Value = serde_json::from_str(&after).unwrap();
         assert_eq!(root["custom"], "keep-me");
-        assert_eq!(managed_command_count(&root, CODEX_HOOK_ARG), 3);
+        assert_eq!(managed_command_count(&root, CODEX_HOOK_ARG), 4);
         assert!(after.contains("existing-command"));
     }
 
@@ -2296,7 +1985,7 @@ mod tests {
         )
         .unwrap();
         let root: Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(managed_command_count(&root, GROK_HOOK_ARG), 7);
+        assert_eq!(managed_command_count(&root, GROK_HOOK_ARG), 5);
         let groups = root["hooks"][NOTIFICATION]
             .as_array()
             .expect("Notification");
@@ -2468,85 +2157,6 @@ mod tests {
     }
 
     #[test]
-    fn kiro_agent_install_injects_camelcase_events_and_preserves_foreign() {
-        let before = r#"{
-          "name": "demo",
-          "hooks": {
-            "stop": [
-              { "command": "/legacy/kiro-hook.sh" },
-              { "command": "\"/usr/bin/node\" \"/app/clawd/kiro-hook.js\"" }
-            ],
-            "userPromptSubmit": [
-              { "command": "\"/usr/bin/node\" \"/app/clawd/kiro-hook.js\"" }
-            ]
-          }
-        }"#;
-        let cmd = "\"/app/agent-hub\" --agent-hub-kiro-hook";
-        let after = kiro_render_agent_after(
-            HookAction::Install,
-            cmd,
-            before,
-            Path::new("/tmp/demo.json"),
-        )
-        .unwrap();
-        let root: Value = serde_json::from_str(&after).unwrap();
-        let managed = kiro_agent_managed_entries(&root, KIRO_HOOK_ARG);
-        assert_eq!(managed.len(), 2);
-        assert!(managed
-            .iter()
-            .any(|(e, c)| e == "userPromptSubmit" && c == cmd));
-        assert!(managed.iter().any(|(e, c)| e == "stop" && c == cmd));
-        // Foreign hooks kept.
-        let stop = root
-            .pointer("/hooks/stop")
-            .and_then(Value::as_array)
-            .unwrap();
-        assert!(stop
-            .iter()
-            .any(|e| { e.get("command").and_then(Value::as_str) == Some("/legacy/kiro-hook.sh") }));
-        assert!(stop.iter().any(|e| {
-            e.get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|c| c.contains("clawd"))
-        }));
-    }
-
-    #[test]
-    fn kiro_agent_uninstall_removes_only_managed() {
-        let before = r#"{
-          "name": "demo",
-          "hooks": {
-            "stop": [
-              { "command": "\"/app/agent-hub\" --agent-hub-kiro-hook" },
-              { "command": "/legacy/kiro-hook.sh" }
-            ],
-            "userPromptSubmit": [
-              { "command": "\"/app/agent-hub\" --agent-hub-kiro-hook" }
-            ]
-          }
-        }"#;
-        let after = kiro_render_agent_after(
-            HookAction::Uninstall,
-            "\"/app/agent-hub\" --agent-hub-kiro-hook",
-            before,
-            Path::new("/tmp/demo.json"),
-        )
-        .unwrap();
-        let root: Value = serde_json::from_str(&after).unwrap();
-        assert!(kiro_agent_managed_entries(&root, KIRO_HOOK_ARG).is_empty());
-        let stop = root
-            .pointer("/hooks/stop")
-            .and_then(Value::as_array)
-            .unwrap();
-        assert_eq!(stop.len(), 1);
-        assert_eq!(
-            stop[0].get("command").and_then(Value::as_str),
-            Some("/legacy/kiro-hook.sh")
-        );
-        assert!(root.pointer("/hooks/userPromptSubmit").is_none());
-    }
-
-    #[test]
     fn antigravity_install_writes_named_entry_with_preinvocation_and_stop() {
         let after = antigravity_render_after(
             HookAction::Install,
@@ -2608,7 +2218,9 @@ mod tests {
         let handler = &root["hooks"]["events"]["UserPromptSubmit"][0]["hooks"][0];
         assert_eq!(handler["type"], "process");
         assert_eq!(handler["args"], json!([ZCODE_HOOK_ARG]));
+        assert_eq!(handler["timeoutMs"], json!(10_000));
         assert_eq!(handler["enabled"], json!(true));
+        assert!(zcode_managed_timeouts_match(&root, 10_000));
     }
 
     #[test]
@@ -2765,27 +2377,33 @@ mod tests {
     fn untrusted_codex_hooks_are_reported() {
         let root = codex_root_with_managed_handlers();
         let config_path = Path::new("/home/u/.codex/hooks.json");
-        // No config.toml at all → both events untrusted.
+        // No config.toml at all → all managed events untrusted.
         assert_eq!(
             codex_untrusted_events(None, config_path, &root),
-            vec![USER_PROMPT_SUBMIT, STOP]
+            vec![USER_PROMPT_SUBMIT, STOP, PERMISSION_REQUEST, INTERRUPT]
         );
-        // Only UserPromptSubmit trusted → Stop still reported.
+        // Only UserPromptSubmit trusted → Stop/PermissionRequest/Interrupt still reported.
         let config = r#"
 [hooks.state."/home/u/.codex/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:abc"
 "#;
         assert_eq!(
             codex_untrusted_events(Some(config), config_path, &root),
-            vec![STOP]
+            vec![STOP, PERMISSION_REQUEST, INTERRUPT]
         );
-        // Both trusted → clean.
+        // All trusted → clean.
         let config = r#"
 [hooks.state."/home/u/.codex/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:abc"
 
 [hooks.state."/home/u/.codex/hooks.json:stop:0:0"]
 trusted_hash = "sha256:def"
+
+[hooks.state."/home/u/.codex/hooks.json:permission_request:0:0"]
+trusted_hash = "sha256:ghi"
+
+[hooks.state."/home/u/.codex/hooks.json:interrupt:0:0"]
+trusted_hash = "sha256:jkl"
 "#;
         assert!(codex_untrusted_events(Some(config), config_path, &root).is_empty());
         // Trusted but explicitly disabled → reported again.
@@ -2796,6 +2414,12 @@ trusted_hash = "sha256:abc"
 [hooks.state."/home/u/.codex/hooks.json:stop:0:0"]
 trusted_hash = "sha256:def"
 enabled = false
+
+[hooks.state."/home/u/.codex/hooks.json:permission_request:0:0"]
+trusted_hash = "sha256:ghi"
+
+[hooks.state."/home/u/.codex/hooks.json:interrupt:0:0"]
+trusted_hash = "sha256:jkl"
 "#;
         assert_eq!(
             codex_untrusted_events(Some(config), config_path, &root),

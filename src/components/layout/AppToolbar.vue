@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '@/stores/app'
 import { useSkillsStore } from '@/stores/skills'
 import { usePluginsStore } from '@/stores/plugins'
-import { useSessionsStore, STATS_PLATFORM_ID } from '@/stores/sessions'
+import { useSessionsStore, LIVE_PLATFORM_ID, STATS_PLATFORM_ID } from '@/stores/sessions'
 import { useSwitchStore } from '@/stores/switch'
 import { platform } from '@/lib/utils'
 import * as api from '@/lib/api'
@@ -44,10 +44,8 @@ const toggleMaximizeWindow = () => { appWindow?.toggleMaximize().catch(() => {})
 const closeWindow = () => { appWindow?.close().catch(() => {}) }
 
 const breadcrumb = computed(() => {
-  if (appStore.currentTab === 'monitor') {
-    return `${t('session_monitor.title')} — Codex`
-  }
   if (appStore.currentTab === 'sessions') {
+    if (sessionsStore.selectedPlatformId === LIVE_PLATFORM_ID) return t('session.live_title')
     if (sessionsStore.selectedPlatformId === STATS_PLATFORM_ID) return t('session.stats_title')
     const p = sessionsStore.platforms.find(p => p.id === sessionsStore.selectedPlatformId)
     return p?.display_name || t('session.title')
@@ -272,10 +270,10 @@ const totalPluginMatches = computed(() => {
   align-items: center;
   width: 14rem;
   height: 28px;
-  background: var(--sunken);
+  background: color-mix(in srgb, var(--surface) 88%, var(--sunken));
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  padding: 0 6px 0 8px;
+  border-radius: var(--radius-pill);
+  padding: 0 8px 0 10px;
   gap: 6px;
   transition: all var(--dur-fast) var(--ease-soft);
 }
@@ -286,8 +284,8 @@ const totalPluginMatches = computed(() => {
 .ah-toolbar-search.is-active {
   width: 17rem;
   background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--frost-border);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 2px 10px var(--frost-glow);
 }
 .ah-toolbar-search__icon {
   flex-shrink: 0;

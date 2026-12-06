@@ -2,6 +2,10 @@ import { defineStore } from 'pinia'
 import { ref, computed, reactive } from 'vue'
 import * as api from '@/lib/api'
 
+/** Pseudo-platform of the Sessions sidebar: "Live Activity" aggregates
+ *  real-time running/waiting/unread and recently monitored sessions. */
+export const LIVE_PLATFORM_ID = 'live'
+
 /** Pseudo-platform of the Sessions sidebar: "All" shows aggregate statistics
  *  only — no session list, no per-platform search. */
 export const STATS_PLATFORM_ID = 'all'
@@ -62,6 +66,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   const statsLoading = ref(false)
   const statsError = ref('')
 
+  const isLiveView = computed(() => selectedPlatformId.value === LIVE_PLATFORM_ID)
   const isStatsView = computed(() => selectedPlatformId.value === STATS_PLATFORM_ID)
 
   async function loadStats() {
@@ -85,6 +90,21 @@ export const useSessionsStore = defineStore('sessions', () => {
       /* Preference only — a blocked storage must not break the switch. */
     }
     await loadStats()
+  }
+
+  /** Enter the "Live Activity" real-time monitor view inside Sessions. */
+  function selectLive() {
+    selectedPlatformId.value = LIVE_PLATFORM_ID
+    selectedPathFilter.value = 'all'
+    searchQuery.value = ''
+    searchResults.value = []
+    sessions.value = []
+    sessionTotal.value = 0
+    hasMore.value = false
+    previewSession.value = null
+    loadError.value = ''
+    isLoading.value = false
+    clearSelection()
   }
 
   /** Enter the "All" statistics view. */
@@ -111,15 +131,16 @@ export const useSessionsStore = defineStore('sessions', () => {
       loadError.value = e?.SyncError || e?.message || String(e)
     }
     if (platforms.value.length === 0) {
-      selectedPlatformId.value = null
+      if (selectedPlatformId.value !== LIVE_PLATFORM_ID) {
+        selectedPlatformId.value = null
+      }
       sessions.value = []
       previewSession.value = null
       previewPlatformId.value = null
       return
     }
-    // "All" is not one of the counted platforms, but stays selectable as long
-    // as there is anything at all to aggregate.
-    if (selectedPlatformId.value !== STATS_PLATFORM_ID) {
+    // "Live" and "All" are pseudo-platforms that remain selectable even when not in platforms[].
+    if (selectedPlatformId.value !== STATS_PLATFORM_ID && selectedPlatformId.value !== LIVE_PLATFORM_ID) {
       const exists = platforms.value.some(p => p.id === selectedPlatformId.value)
       if (!exists) {
         selectedPlatformId.value = platforms.value[0].id
@@ -127,6 +148,10 @@ export const useSessionsStore = defineStore('sessions', () => {
     }
     if (!keepPathFilter) {
       selectedPathFilter.value = directoryFilter.value || 'all'
+    }
+    if (isLiveView.value) {
+      sessions.value = []
+      return
     }
     if (isStatsView.value) {
       await loadStats()
@@ -220,7 +245,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   async function loadSessions(append: boolean) {
-    if (!selectedPlatformId.value) return
+    if (!selectedPlatformId.value || isLiveView.value || isStatsView.value) return
     const offset = append ? sessionOffset.value : 0
     const filter = directoryFilter.value || selectedPathFilter.value || 'all'
     try {
@@ -268,6 +293,10 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   async function selectPlatform(id: string) {
+    if (id === LIVE_PLATFORM_ID) {
+      selectLive()
+      return
+    }
     if (id === STATS_PLATFORM_ID) {
       await selectStats()
       return
@@ -309,8 +338,8 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   async function doSearch(query: string) {
     searchQuery.value = query
-    // The statistics view aggregates across platforms and has no search of its own.
-    if (!query.trim() || !selectedPlatformId.value || isStatsView.value) {
+    // Live & Statistics views have no per-platform transcript search.
+    if (!query.trim() || !selectedPlatformId.value || isStatsView.value || isLiveView.value) {
       searchResults.value = []
       isSearching.value = false
       return
@@ -404,8 +433,8 @@ export const useSessionsStore = defineStore('sessions', () => {
     sessionTotal, sessionOffset, hasMore,
     isLoading, loadingMore, loadError,
     directoryFilter, setDirectoryFilter,
-    statsRange, stats, statsLoading, statsError, isStatsView,
-    selectStats, setStatsRange, loadStats,
+    statsRange, stats, statsLoading, statsError, isLiveView, isStatsView,
+    selectLive, selectStats, setStatsRange, loadStats,
     messagesModalOpen, activeSession,
     previewSession, openPreview, ensurePreview,
     resumeModalOpen, resumeTarget,

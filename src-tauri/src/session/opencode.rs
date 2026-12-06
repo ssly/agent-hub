@@ -1,18 +1,11 @@
 //! OpenCode session adapter.
 //!
-//! OpenCode (anomalyco / SST) stores its sessions in a local SQLite database at
-//! `~/.local/share/opencode/opencode.db`.
-//!
-//! Schemas supported:
-//! - Modern OpenCode (v2): `session_v2` and `session_message` tables.
-//!   - `session_v2`: columns `id`, `title`, `directory`, `model`, `time_created`, `time_updated`, etc.
-//!   - `session_message`: columns `id`, `session_id`, `type` ("user" | "assistant" | "idle"), `seq`, `data` (JSON).
-//! - Legacy OpenCode (v1): `session`, `message`, and `part` tables.
+//! OpenCode (anomalyco / SST, v2.x) stores its sessions in a local SQLite database at
+//! `~/.local/share/opencode/opencode.db` using `session_v2` and `session_message` tables.
 
 use crate::session::models::{SessionMessage, SessionSearchResult, SessionSummary};
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const PLATFORM_ID: &str = "opencode";
@@ -50,40 +43,41 @@ fn has_table(conn: &Connection, table_name: &str) -> bool {
 
 pub fn count_opencode_sessions() -> Result<usize, String> {
     let db_path = opencode_db_path()?;
+    count_opencode_sessions_in_db(&db_path)
+}
+
+fn count_opencode_sessions_in_db(db_path: &Path) -> Result<usize, String> {
     if !db_path.exists() {
         return Ok(0);
     }
 
-    let conn = open_opencode_db_readonly(&db_path)?;
-    let count: i64 = if has_table(&conn, "session_v2") && has_table(&conn, "session") {
-        conn.query_row(
-            "SELECT COUNT(DISTINCT id) FROM ( \
-             SELECT id FROM session_v2 WHERE time_archived IS NULL \
-             UNION \
-             SELECT id FROM session WHERE time_archived IS NULL \
-             )",
+    let conn = open_opencode_db_readonly(db_path)?;
+    if !has_table(&conn, "session_v2") {
+        return Ok(0);
+    }
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM session_v2 WHERE time_archived IS NULL AND parent_id IS NULL",
             [],
             |row| row.get(0),
         )
-        .unwrap_or(0)
-    } else if has_table(&conn, "session_v2") {
-        conn.query_row(
-            "SELECT COUNT(*) FROM session_v2 WHERE time_archived IS NULL",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
-    } else if has_table(&conn, "session") {
-        conn.query_row(
-            "SELECT COUNT(*) FROM session WHERE time_archived IS NULL",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
-    } else {
-        0
-    };
+        .unwrap_or(0);
     usize::try_from(count).map_err(|err| err.to_string())
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let mut result = String::new();
+    for (index, ch) in value.chars().enumerate() {
+        if index >= max_chars {
+            break;
+        }
+        result.push(ch);
+    }
+    if value.chars().count() > max_chars {
+        format!("{}...", result)
+    } else {
+        result
+    }
 }
 
 fn map_session_summary_row(row: &Row) -> rusqlite::Result<SessionSummary> {
@@ -95,10 +89,18 @@ fn map_session_summary_row(row: &Row) -> rusqlite::Result<SessionSummary> {
     let updated_at: Option<i64> = row.get(5)?;
     let tokens_val: Option<i64> = row.get(6)?;
     let message_count: Option<i64> = row.get(7)?;
+    let first_user_data: Option<String> = row.get(8).ok().flatten();
 
     let title = title
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
+        .or_else(|| {
+            first_user_data
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|val| extract_user_message_text(&val))
+                .map(|text| truncate_chars(&text, 80))
+        })
         .unwrap_or_else(|| id.clone());
     let project_path = project_path.unwrap_or_default();
     let created_at = created_at.unwrap_or(0);
@@ -128,67 +130,52 @@ fn map_session_summary_row(row: &Row) -> rusqlite::Result<SessionSummary> {
 
 pub fn list_opencode_sessions_all() -> Result<Vec<SessionSummary>, String> {
     let db_path = opencode_db_path()?;
+    list_opencode_sessions_in_db(&db_path)
+}
+
+fn list_opencode_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, String> {
     if !db_path.exists() {
         return Ok(Vec::new());
     }
 
-    let conn = open_opencode_db_readonly(&db_path)?;
+    let conn = open_opencode_db_readonly(db_path)?;
+    if !has_table(&conn, "session_v2") {
+        return Ok(Vec::new());
+    }
+
+    let has_messages = has_table(&conn, "session_message");
+    let query = if has_messages {
+        "SELECT s.id, s.title, s.directory, s.model, s.time_created, s.time_updated, \
+         s.tokens_input + s.tokens_output + s.tokens_reasoning, \
+         COALESCE(m.cnt, 0), \
+         (SELECT sm.data FROM session_message sm \
+          WHERE sm.session_id = s.id AND sm.type = 'user' \
+          ORDER BY sm.seq ASC, sm.time_created ASC, sm.id ASC LIMIT 1) \
+         FROM session_v2 s \
+         LEFT JOIN ( \
+             SELECT session_id, COUNT(*) as cnt FROM session_message \
+             WHERE type IN ('user', 'assistant') GROUP BY session_id \
+         ) m ON m.session_id = s.id \
+         WHERE s.time_archived IS NULL AND s.parent_id IS NULL \
+         ORDER BY s.time_updated DESC"
+    } else {
+        "SELECT s.id, s.title, s.directory, s.model, s.time_created, s.time_updated, \
+         s.tokens_input + s.tokens_output + s.tokens_reasoning, \
+         0, NULL \
+         FROM session_v2 s \
+         WHERE s.time_archived IS NULL AND s.parent_id IS NULL \
+         ORDER BY s.time_updated DESC"
+    };
+
+    let mut stmt = conn.prepare(query).map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], map_session_summary_row)
+        .map_err(|err| err.to_string())?;
+
     let mut sessions = Vec::new();
-    let mut seen_ids = HashSet::new();
-
-    // 1. Query modern session_v2 table if available
-    if has_table(&conn, "session_v2") {
-        let msg_subquery = if has_table(&conn, "session_message") {
-            "SELECT session_id, COUNT(*) as cnt FROM session_message WHERE type IN ('user', 'assistant') GROUP BY session_id"
-        } else {
-            "SELECT session_id, COUNT(*) as cnt FROM message GROUP BY session_id"
-        };
-        let query = format!(
-            "SELECT s.id, s.title, s.directory, s.model, s.time_created, s.time_updated, \
-             s.tokens_input + s.tokens_output + s.tokens_reasoning, \
-             COALESCE(m.cnt, 0) \
-             FROM session_v2 s \
-             LEFT JOIN ({msg_subquery}) m ON m.session_id = s.id \
-             WHERE s.time_archived IS NULL \
-             ORDER BY s.time_updated DESC"
-        );
-        if let Ok(mut stmt) = conn.prepare(&query) {
-            let rows = stmt
-                .query_map([], |row| map_session_summary_row(row))
-                .map_err(|err| err.to_string())?;
-            for row in rows {
-                let summary = row.map_err(|err| err.to_string())?;
-                seen_ids.insert(summary.id.clone());
-                sessions.push(summary);
-            }
-        }
+    for row in rows {
+        sessions.push(row.map_err(|err| err.to_string())?);
     }
-
-    // 2. Query legacy session table for backwards compatibility
-    if has_table(&conn, "session") {
-        let query = "SELECT s.id, s.title, s.directory, s.model, s.time_created, s.time_updated, \
-                     s.tokens_input + s.tokens_output + s.tokens_reasoning, \
-                     COALESCE(m.cnt, 0) \
-                     FROM session s \
-                     LEFT JOIN ( \
-                         SELECT session_id, COUNT(*) as cnt FROM message GROUP BY session_id \
-                     ) m ON m.session_id = s.id \
-                     WHERE s.time_archived IS NULL \
-                     ORDER BY s.time_updated DESC";
-        if let Ok(mut stmt) = conn.prepare(query) {
-            let rows = stmt
-                .query_map([], |row| map_session_summary_row(row))
-                .map_err(|err| err.to_string())?;
-            for row in rows {
-                let summary = row.map_err(|err| err.to_string())?;
-                if seen_ids.insert(summary.id.clone()) {
-                    sessions.push(summary);
-                }
-            }
-        }
-    }
-
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(sessions)
 }
 
@@ -207,34 +194,57 @@ fn opencode_display_model(raw: &str) -> String {
     raw.rsplit('/').next().unwrap_or(raw).to_string()
 }
 
+fn extract_user_message_text(data: &Value) -> Option<String> {
+    if let Some(text) = data
+        .get("text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(text.to_string());
+    }
+    let files = data.get("files").and_then(|v| v.as_array())?;
+    let labels: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.get("filename")
+                .or_else(|| file.get("name"))
+                .and_then(|v| v.as_str())
+                .map(|name| format!("[文件: {}]", name))
+                .unwrap_or_else(|| "[文件]".to_string())
+        })
+        .collect();
+    if labels.is_empty() {
+        None
+    } else {
+        Some(labels.join(" "))
+    }
+}
+
 pub fn get_opencode_messages(
     session_id: &str,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
     let db_path = opencode_db_path()?;
+    get_opencode_messages_in_db(&db_path, session_id, offset, limit)
+}
+
+fn get_opencode_messages_in_db(
+    db_path: &Path,
+    session_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<SessionMessage>, String> {
     if !db_path.exists() {
         return Ok(Vec::new());
     }
 
-    let conn = open_opencode_db_readonly(&db_path)?;
-
-    // Check if session_message (v2) has rows for this session
-    if has_table(&conn, "session_message") {
-        let mut check_stmt = conn
-            .prepare("SELECT COUNT(*) FROM session_message WHERE session_id = ?1 AND type IN ('user', 'assistant')")
-            .map_err(|err| err.to_string())?;
-        let v2_count: i64 = check_stmt
-            .query_row([session_id], |row| row.get(0))
-            .unwrap_or(0);
-
-        if v2_count > 0 {
-            return get_opencode_v2_messages(&conn, session_id, offset, limit);
-        }
+    let conn = open_opencode_db_readonly(db_path)?;
+    if !has_table(&conn, "session_message") {
+        return Ok(Vec::new());
     }
-
-    // Fallback to legacy v1 message + part tables
-    get_opencode_v1_messages(&conn, session_id, offset, limit)
+    get_opencode_v2_messages(&conn, session_id, offset, limit)
 }
 
 fn get_opencode_v2_messages(
@@ -274,16 +284,11 @@ fn get_opencode_v2_messages(
         };
 
         if msg_type == "user" {
-            let text = data
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if text.is_empty() {
+            let Some(text) = extract_user_message_text(&data) else {
                 continue;
-            }
+            };
             if matched >= offset {
-                messages.push(SessionMessage::new("user", text.to_string(), time_created));
+                messages.push(SessionMessage::new("user", text, time_created));
                 if messages.len() >= page_limit {
                     break;
                 }
@@ -334,120 +339,6 @@ fn get_opencode_v2_messages(
     Ok(messages)
 }
 
-fn get_opencode_v1_messages(
-    conn: &Connection,
-    session_id: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Vec<SessionMessage>, String> {
-    if !has_table(conn, "message") || !has_table(conn, "part") {
-        return Ok(Vec::new());
-    }
-
-    let mut msg_stmt = conn
-        .prepare(
-            "SELECT id, time_created, data FROM message \
-             WHERE session_id = ?1 ORDER BY time_created, id",
-        )
-        .map_err(|err| err.to_string())?;
-
-    let mut part_stmt = conn
-        .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created, id")
-        .map_err(|err| err.to_string())?;
-
-    let rows = msg_stmt
-        .query_map([session_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-            ))
-        })
-        .map_err(|err| err.to_string())?;
-
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
-
-    for row in rows {
-        let (message_id, time_created, data) = row.map_err(|err| err.to_string())?;
-        let data: Value = match serde_json::from_str(&data) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let role = match data.get("role").and_then(|v| v.as_str()) {
-            Some("user") => "user",
-            Some("assistant") => "assistant",
-            _ => continue,
-        };
-
-        let (content, thinking) = read_opencode_parts(&mut part_stmt, &message_id)?;
-        if content.is_empty() && thinking.is_none() {
-            continue;
-        }
-
-        if matched >= offset {
-            let mut msg = SessionMessage::new(role, content, time_created);
-            msg.thinking = thinking;
-            messages.push(msg);
-            if messages.len() >= page_limit {
-                break;
-            }
-        }
-        matched += 1;
-    }
-
-    Ok(messages)
-}
-
-fn read_opencode_parts(
-    part_stmt: &mut rusqlite::Statement,
-    message_id: &str,
-) -> Result<(String, Option<String>), String> {
-    let parts = part_stmt
-        .query_map([message_id], |row| row.get::<_, Option<String>>(0))
-        .map_err(|err| err.to_string())?;
-
-    let mut texts = Vec::new();
-    let mut reasonings = Vec::new();
-
-    for part in parts {
-        let data: Value = match part.ok().flatten().and_then(|raw| serde_json::from_str(&raw).ok()) {
-            Some(value) => value,
-            None => continue,
-        };
-
-        match data.get("type").and_then(|v| v.as_str()) {
-            Some("text") => {
-                if let Some(text) = data.get("text").and_then(|v| v.as_str()) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        texts.push(trimmed.to_string());
-                    }
-                }
-            }
-            Some("reasoning") => {
-                if let Some(text) = data.get("text").and_then(|v| v.as_str()) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        reasonings.push(trimmed.to_string());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let content = texts.join("\n\n");
-    let thinking = if reasonings.is_empty() {
-        None
-    } else {
-        Some(reasonings.join("\n\n"))
-    };
-
-    Ok((content, thinking))
-}
-
 pub fn last_opencode_messages(
     session_id: &str,
 ) -> Result<(Option<SessionMessage>, Option<SessionMessage>), String> {
@@ -459,32 +350,22 @@ pub fn last_opencode_messages(
 
 pub fn delete_opencode_session(session_id: &str) -> Result<(), String> {
     let db_path = opencode_db_path()?;
+    delete_opencode_session_in_db(&db_path, session_id)
+}
+
+fn delete_opencode_session_in_db(db_path: &Path, session_id: &str) -> Result<(), String> {
     if !db_path.exists() {
         return Err(format!("OpenCode database not found at {}", db_path.display()));
     }
 
-    let conn = open_opencode_db_readwrite(&db_path)?;
+    let conn = open_opencode_db_readwrite(db_path)?;
     let mut deleted = 0;
 
-    // Clean up v2 tables if present
     if has_table(&conn, "session_message") {
         let _ = conn.execute("DELETE FROM session_message WHERE session_id = ?1", [session_id]);
     }
     if has_table(&conn, "session_v2") {
         if let Ok(affected) = conn.execute("DELETE FROM session_v2 WHERE id = ?1", [session_id]) {
-            deleted += affected;
-        }
-    }
-
-    // Clean up v1 tables if present
-    if has_table(&conn, "part") {
-        let _ = conn.execute("DELETE FROM part WHERE session_id = ?1", [session_id]);
-    }
-    if has_table(&conn, "message") {
-        let _ = conn.execute("DELETE FROM message WHERE session_id = ?1", [session_id]);
-    }
-    if has_table(&conn, "session") {
-        if let Ok(affected) = conn.execute("DELETE FROM session WHERE id = ?1", [session_id]) {
             deleted += affected;
         }
     }
@@ -527,45 +408,108 @@ pub fn search_opencode_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
 
-    #[test]
-    fn map_session_summary_row_handles_null_title_and_columns() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute(
-            "CREATE TABLE test_session (
-                id TEXT NOT NULL,
+    fn create_test_opencode_db() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                parent_id TEXT,
                 title TEXT,
                 directory TEXT,
                 model TEXT,
+                tokens_input INTEGER DEFAULT 0,
+                tokens_output INTEGER DEFAULT 0,
+                tokens_reasoning INTEGER DEFAULT 0,
                 time_created INTEGER,
                 time_updated INTEGER,
-                tokens INTEGER,
-                cnt INTEGER
-            )",
-            [],
+                time_archived INTEGER
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER,
+                data TEXT NOT NULL
+            );",
         )
         .unwrap();
+        (dir, db_path)
+    }
 
+    #[test]
+    fn list_filters_subagents_and_resolves_null_title_from_first_user_message() {
+        let (_dir, db_path) = create_test_opencode_db();
+        let conn = Connection::open(&db_path).unwrap();
         conn.execute(
-            "INSERT INTO test_session (id, title, directory, model, time_created, time_updated, tokens, cnt)
-             VALUES ('ses_null_title', NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            "INSERT INTO session_v2 (id, parent_id, title, directory, time_created, time_updated)
+             VALUES ('s-main', NULL, NULL, '/repo', 1000, 2000)",
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, parent_id, title, directory, time_created, time_updated)
+             VALUES ('s-sub', 's-main', 'Subagent', '/repo', 1500, 2500)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, data)
+             VALUES ('m1', 's-main', 'user', 1, 1000, '{\"text\":\"Explain the v2 schema\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, data)
+             VALUES ('m2', 's-main', 'assistant', 2, 1100, '{\"content\":[{\"type\":\"reasoning\",\"text\":\"Checking\"},{\"type\":\"text\",\"text\":\"Here is how it works\"}]}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
 
-        let mut stmt = conn
-            .prepare("SELECT id, title, directory, model, time_created, time_updated, tokens, cnt FROM test_session")
-            .unwrap();
-        let session = stmt
-            .query_row([], |row| map_session_summary_row(row))
-            .expect("should successfully parse row with NULL title and columns");
+        assert_eq!(count_opencode_sessions_in_db(&db_path).unwrap(), 1);
+        let list = list_opencode_sessions_in_db(&db_path).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "s-main");
+        assert_eq!(list[0].title, "Explain the v2 schema");
+        assert_eq!(list[0].message_count, Some(2));
 
-        assert_eq!(session.id, "ses_null_title");
-        assert_eq!(session.title, "ses_null_title");
-        assert_eq!(session.project_path, "");
-        assert_eq!(session.started_at, 0);
-        assert_eq!(session.tokens_used, None);
-        assert_eq!(session.message_count, None);
+        let msgs = get_opencode_messages_in_db(&db_path, "s-main", 0, 10).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].content, "Explain the v2 schema");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].content, "Here is how it works");
+        assert_eq!(msgs[1].thinking.as_deref(), Some("Checking"));
+
+        delete_opencode_session_in_db(&db_path, "s-main").unwrap();
+        assert_eq!(count_opencode_sessions_in_db(&db_path).unwrap(), 0);
+    }
+
+    #[test]
+    fn extracts_file_only_user_message() {
+        let (_dir, db_path) = create_test_opencode_db();
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, parent_id, title) VALUES ('s-file', NULL, '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, data)
+             VALUES ('m1', 's-file', 'user', 1, 1000, '{\"text\":\"\",\"files\":[{\"filename\":\"spec.pdf\"}]}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let msgs = get_opencode_messages_in_db(&db_path, "s-file", 0, 10).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "[文件: spec.pdf]");
     }
 }
 

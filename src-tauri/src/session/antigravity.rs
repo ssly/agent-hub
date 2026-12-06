@@ -19,6 +19,9 @@ use crate::session::models::{SessionMessage, SessionSummary};
 
 const PLATFORM_ID: &str = "antigravity";
 
+const MAIN_CONVERSATION_FILTER: &str =
+    "COALESCE(parent_conversation_id, '') = '' AND COALESCE(nesting_depth, 0) = 0";
+
 pub fn count_antigravity_sessions() -> Result<usize, String> {
     let db_paths = candidate_db_paths();
     if db_paths.is_empty() {
@@ -26,18 +29,24 @@ pub fn count_antigravity_sessions() -> Result<usize, String> {
     }
     if db_paths.len() == 1 {
         let conn = open_readonly(&db_paths[0])?;
+        let sql = format!(
+            "SELECT COUNT(*) FROM conversation_summaries WHERE {}",
+            MAIN_CONVERSATION_FILTER
+        );
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM conversation_summaries", [], |row| {
-                row.get(0)
-            })
+            .query_row(&sql, [], |row| row.get(0))
             .map_err(|err| err.to_string())?;
         return usize::try_from(count.max(0)).map_err(|err| err.to_string());
     }
 
     let mut seen_ids = HashSet::new();
+    let sql = format!(
+        "SELECT conversation_id FROM conversation_summaries WHERE {}",
+        MAIN_CONVERSATION_FILTER
+    );
     for db_path in db_paths {
         if let Ok(conn) = open_readonly(&db_path) {
-            if let Ok(mut stmt) = conn.prepare("SELECT conversation_id FROM conversation_summaries") {
+            if let Ok(mut stmt) = conn.prepare(&sql) {
                 if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
                     for id in rows.flatten() {
                         let trimmed = id.trim();
@@ -60,6 +69,15 @@ pub fn list_antigravity_sessions_all() -> Result<Vec<SessionSummary>, String> {
 
     let mut session_map: HashMap<String, SessionSummary> = HashMap::new();
 
+    let query = format!(
+        "SELECT conversation_id, title, preview, step_count, last_modified_time, \
+         workspace_uris, app_data_dir, last_user_input_time \
+         FROM conversation_summaries \
+         WHERE {} \
+         ORDER BY last_modified_time DESC",
+        MAIN_CONVERSATION_FILTER
+    );
+
     for db_path in db_paths {
         let conn = match open_readonly(&db_path) {
             Ok(conn) => conn,
@@ -73,12 +91,7 @@ pub fn list_antigravity_sessions_all() -> Result<Vec<SessionSummary>, String> {
             .unwrap_or("antigravity")
             .to_string();
 
-        let mut stmt = match conn.prepare(
-            "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-             workspace_uris, app_data_dir, last_user_input_time \
-             FROM conversation_summaries \
-             ORDER BY last_modified_time DESC",
-        ) {
+        let mut stmt = match conn.prepare(&query) {
             Ok(stmt) => stmt,
             Err(_) => continue,
         };

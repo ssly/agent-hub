@@ -1,5 +1,4 @@
-use std::fs;
-use std::io::{BufRead, BufReader};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -8,9 +7,14 @@ use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
 
 use crate::paths::join_relative;
-use crate::session::models::{SessionMessage, SessionSummary};
+use crate::session::models::{
+    push_pending_thinking, take_pending_thinking, SessionMessage, SessionSummary,
+};
 
 const PLATFORM_ID: &str = "codex";
+
+const INTERACTIVE_THREAD_FILTER: &str =
+    "archived = 0 AND attached_thread_parent_id IS NULL AND source IN ('cli', 'vscode', 'codex_cli', '{\"custom\":\"atlas\"}', '{\"custom\":\"chatgpt\"}')";
 
 pub fn count_codex_sessions() -> Result<usize, String> {
     let db_path = codex_db_path()?;
@@ -19,29 +23,32 @@ pub fn count_codex_sessions() -> Result<usize, String> {
     }
 
     let conn = open_codex_db_readonly(&db_path)?;
+    let sql = format!("SELECT COUNT(*) FROM threads WHERE {}", INTERACTIVE_THREAD_FILTER);
     let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM threads WHERE archived = 0",
-            [],
-            |row| row.get(0),
-        )
+        .query_row(&sql, [], |row| row.get(0))
         .map_err(|err| err.to_string())?;
     usize::try_from(count).map_err(|err| err.to_string())
 }
 
 pub fn list_codex_sessions_all() -> Result<Vec<SessionSummary>, String> {
     let db_path = codex_db_path()?;
+    list_codex_sessions_in_db(&db_path)
+}
+
+fn list_codex_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, String> {
     if !db_path.exists() {
         return Ok(Vec::new());
     }
 
-    let conn = open_codex_db_readonly(&db_path)?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, title, cwd, model, tokens_used, created_at, updated_at, first_user_message, source \
-             FROM threads WHERE archived = 0 ORDER BY updated_at DESC",
-        )
-        .map_err(|err| err.to_string())?;
+    let conn = open_codex_db_readonly(db_path)?;
+    let sql = format!(
+        "SELECT id, name, title, preview, cwd, model, tokens_used, created_at, updated_at, \
+         created_at_ms, updated_at_ms, first_user_message, source \
+         FROM threads WHERE {} \
+         ORDER BY COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000) DESC",
+        INTERACTIVE_THREAD_FILTER
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|err| err.to_string())?;
 
     let rows = stmt
         .query_map([], parse_codex_summary_row)
@@ -59,44 +66,56 @@ pub fn get_codex_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let db_path = codex_db_path()?;
-    let conn = open_codex_db_readonly(&db_path)?;
-    let rollout_path: String = conn
-        .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| row.get(0),
+    let history_db = codex_history_db_path()?;
+    get_codex_messages_in_db(&history_db, session_id, offset, limit)
+}
+
+fn get_codex_messages_in_db(
+    history_db: &Path,
+    session_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<SessionMessage>, String> {
+    if !history_db.exists() {
+        return Ok(Vec::new());
+    }
+
+    let conn = open_codex_db_readonly(history_db)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT item_type, created_at_ms, item_json \
+             FROM thread_items \
+             WHERE thread_id = ?1 AND item_type IN ('userMessage', 'agentMessage', 'reasoning') \
+             ORDER BY rollout_ordinal ASC",
         )
         .map_err(|err| err.to_string())?;
 
-    let file = fs::File::open(&rollout_path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
+    let rows = stmt
+        .query_map([session_id], |row| {
+            let item_type: String = row.get(0)?;
+            let created_at_ms: i64 = row.get(1)?;
+            let item_json: String = row.get(2)?;
+            Ok((item_type, created_at_ms, item_json))
+        })
+        .map_err(|err| err.to_string())?;
 
     let mut messages = Vec::new();
     let mut matched = 0usize;
     let page_limit = limit.max(1);
-    let mut last_user: Option<String> = None;
+    let mut pending_thinking = String::new();
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let data: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(message) = parse_codex_rollout_message(&data) else {
+    for row in rows {
+        let Ok((item_type, created_at_ms, item_json)) = row else {
             continue;
         };
-        if message.role == "user" {
-            if is_repeated_user_message(last_user.as_deref(), &message) {
-                continue;
-            }
-            last_user = Some(message.content.clone());
-        } else {
-            last_user = None;
-        }
+        let Ok(item) = serde_json::from_str::<Value>(&item_json) else {
+            continue;
+        };
+        let Some(message) =
+            parse_codex_thread_item(&item_type, created_at_ms, &item, &mut pending_thinking)
+        else {
+            continue;
+        };
         if matched >= offset {
             messages.push(message);
             if messages.len() >= page_limit {
@@ -119,31 +138,51 @@ pub fn delete_codex_session(session_id: &str) -> Result<(), String> {
 pub fn last_codex_messages(
     session_id: &str,
 ) -> Result<(Option<SessionMessage>, Option<SessionMessage>), String> {
-    let db_path = codex_db_path()?;
-    let conn = open_codex_db_readonly(&db_path)?;
-    let rollout_path: String = conn
-        .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| row.get(0),
+    let history_db = codex_history_db_path()?;
+    last_codex_messages_in_db(&history_db, session_id)
+}
+
+fn last_codex_messages_in_db(
+    history_db: &Path,
+    session_id: &str,
+) -> Result<(Option<SessionMessage>, Option<SessionMessage>), String> {
+    if !history_db.exists() {
+        return Ok((None, None));
+    }
+
+    let conn = open_codex_db_readonly(history_db)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT item_type, created_at_ms, item_json \
+             FROM thread_items \
+             WHERE thread_id = ?1 AND item_type IN ('userMessage', 'agentMessage', 'reasoning') \
+             ORDER BY rollout_ordinal ASC",
         )
         .map_err(|err| err.to_string())?;
 
-    let file = fs::File::open(&rollout_path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
+    let rows = stmt
+        .query_map([session_id], |row| {
+            let item_type: String = row.get(0)?;
+            let created_at_ms: i64 = row.get(1)?;
+            let item_json: String = row.get(2)?;
+            Ok((item_type, created_at_ms, item_json))
+        })
+        .map_err(|err| err.to_string())?;
+
     let mut last_user = None;
     let mut last_assistant = None;
+    let mut pending_thinking = String::new();
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
+    for row in rows {
+        let Ok((item_type, created_at_ms, item_json)) = row else {
+            continue;
         };
-        let data: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
+        let Ok(item) = serde_json::from_str::<Value>(&item_json) else {
+            continue;
         };
-        let Some(message) = parse_codex_rollout_message(&data) else {
+        let Some(message) =
+            parse_codex_thread_item(&item_type, created_at_ms, &item, &mut pending_thinking)
+        else {
             continue;
         };
         if message.role == "user" {
@@ -192,60 +231,71 @@ fn delete_codex_sessions_in_db(path: &Path, session_ids: &[String]) -> Result<us
     Ok(changed)
 }
 
-fn parse_codex_rollout_message(value: &Value) -> Option<SessionMessage> {
-    let line_type = value.get("type").and_then(|v| v.as_str())?;
-    let timestamp = value
-        .get("timestamp")
-        .and_then(|v| v.as_str())
-        .and_then(parse_rfc3339_to_ms)
-        .unwrap_or(0);
-
-    if line_type == "event_msg" {
-        let payload = value.get("payload")?;
-        let payload_type = payload.get("type").and_then(|v| v.as_str())?;
-
-        // Current Codex builds report the user's turn as a completed turn
-        // item. This is the prompt alone — the `response_item` records with
-        // role=user that sit next to it also carry injected context
-        // (`<environment_context>`, plugin lists, …), so the item stream is
-        // the only clean source of "what I typed".
-        if payload_type == "item_completed" {
-            let item = payload.get("item")?;
-            if item.get("type").and_then(|v| v.as_str())? != "UserMessage" {
-                return None;
+fn parse_codex_thread_item(
+    item_type: &str,
+    created_at_ms: i64,
+    item: &Value,
+    pending_thinking: &mut String,
+) -> Option<SessionMessage> {
+    match item_type {
+        "userMessage" => {
+            pending_thinking.clear();
+            let content = item
+                .get("content")
+                .and_then(extract_item_text_content)
+                .or_else(|| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })?;
+            Some(SessionMessage::new("user", content, created_at_ms))
+        }
+        "reasoning" => {
+            if let Some(summary_text) = extract_reasoning_text(item) {
+                push_pending_thinking(pending_thinking, &summary_text);
             }
-            let content = extract_item_text_content(item.get("content")?)?;
-            return Some(SessionMessage::new("user", content, timestamp));
+            None
         }
-
-        if payload_type != "user_message" {
-            return None;
+        "agentMessage" => {
+            let content = item
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| item.get("content").and_then(extract_item_text_content))?;
+            let thinking = take_pending_thinking(pending_thinking);
+            Some(
+                SessionMessage::new("assistant", content, created_at_ms).with_thinking(thinking),
+            )
         }
-        let content = payload.get("message").and_then(|v| v.as_str())?.trim();
-        if content.is_empty() {
-            return None;
-        }
-        return Some(SessionMessage::new("user", content, timestamp));
+        _ => None,
     }
+}
 
-    if line_type == "response_item" {
-        let payload = value.get("payload")?;
-        if payload.get("type").and_then(|v| v.as_str())? != "message" {
-            return None;
+fn extract_reasoning_text(item: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    for key in ["summary", "content"] {
+        let Some(Value::Array(arr)) = item.get(key) else {
+            continue;
+        };
+        for entry in arr {
+            let text = entry
+                .as_str()
+                .or_else(|| entry.get("text").and_then(Value::as_str));
+            if let Some(t) = text {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            }
         }
-        if payload.get("role").and_then(|v| v.as_str())? != "assistant" {
-            return None;
-        }
-        let content = payload
-            .get("content")
-            .and_then(extract_output_text_content)?;
-        if content.trim().is_empty() {
-            return None;
-        }
-        return Some(SessionMessage::new("assistant", content, timestamp));
     }
-
-    None
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
 }
 
 /// Text of a turn item's content parts (`UserMessage` items use
@@ -279,41 +329,45 @@ fn extract_item_text_content(content: &Value) -> Option<String> {
     }
 }
 
-/// Rollouts written while Codex was switching formats can carry the user's
-/// prompt twice — once as the legacy `user_message` event and once as the
-/// current `item_completed` item — with nothing in between. The repeat is
-/// dropped so prompts are neither shown twice nor counted twice. Only
-/// back-to-back repeats are dropped, so a user genuinely sending the same text
-/// twice (after a reply) still shows up twice.
-fn is_repeated_user_message(previous_user: Option<&str>, message: &SessionMessage) -> bool {
-    message.role == "user" && previous_user == Some(message.content.as_str())
+fn first_nonempty(candidates: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
 }
 
 fn parse_codex_summary_row(row: &Row<'_>) -> Result<SessionSummary, rusqlite::Error> {
     let id: String = row.get(0)?;
-    let title: Option<String> = row.get(1)?;
-    let project_path: Option<String> = row.get(2)?;
-    let model: Option<String> = row.get(3)?;
-    let tokens_used: Option<u64> = row.get(4)?;
-    let created_at: Option<i64> = row.get(5)?;
-    let updated_at: Option<i64> = row.get(6)?;
-    let first_user_message: Option<String> = row.get(7)?;
-    let raw_source: Option<String> = row.get(8)?;
+    let name: Option<String> = row.get(1)?;
+    let title: Option<String> = row.get(2)?;
+    let preview: Option<String> = row.get(3)?;
+    let project_path: Option<String> = row.get(4)?;
+    let model: Option<String> = row.get(5)?;
+    let tokens_used: Option<u64> = row.get(6)?;
+    let created_at: Option<i64> = row.get(7)?;
+    let updated_at: Option<i64> = row.get(8)?;
+    let created_at_ms: Option<i64> = row.get(9)?;
+    let updated_at_ms: Option<i64> = row.get(10)?;
+    let first_user_message: Option<String> = row.get(11)?;
+    let raw_source: Option<String> = row.get(12)?;
 
-    let first_user_message = first_user_message.unwrap_or_default();
-    let title = title
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| {
-            if first_user_message.trim().is_empty() {
-                id.clone()
-            } else {
-                truncate_chars(first_user_message, 80)
-            }
-        });
+    let title = first_nonempty([name, title])
+        .or_else(|| {
+            first_nonempty([preview, first_user_message]).map(|text| truncate_chars(text, 80))
+        })
+        .unwrap_or_else(|| id.clone());
     let project_path = project_path.unwrap_or_default();
-    let created_at = created_at.unwrap_or(0);
-    let updated_at = updated_at.unwrap_or(created_at);
+    let started_at = created_at_ms
+        .filter(|&ms| ms > 0)
+        .unwrap_or_else(|| created_at.unwrap_or(0).saturating_mul(1000));
+    let updated_at = updated_at_ms
+        .filter(|&ms| ms > 0)
+        .unwrap_or_else(|| {
+            updated_at
+                .map(|s| s.saturating_mul(1000))
+                .unwrap_or(started_at)
+        });
     let raw_source = raw_source.unwrap_or_default();
 
     Ok(SessionSummary {
@@ -321,8 +375,8 @@ fn parse_codex_summary_row(row: &Row<'_>) -> Result<SessionSummary, rusqlite::Er
         title,
         project_path,
         model,
-        started_at: created_at.saturating_mul(1000),
-        updated_at: updated_at.saturating_mul(1000),
+        started_at,
+        updated_at,
         message_count: None,
         tokens_used,
         platform_id: PLATFORM_ID.to_string(),
@@ -331,12 +385,11 @@ fn parse_codex_summary_row(row: &Row<'_>) -> Result<SessionSummary, rusqlite::Er
 }
 
 /// Map the threads.source column to a client label. ChatGPT's desktop app
-/// (and its IDE-embedded sibling) records "vscode"; the terminal CLI records
-/// "cli"/"codex_cli". Anything else ("exec", JSON subagent payloads, …) is
-/// ambiguous and stays None so the UI shows the plain "Codex" name.
+/// (and its IDE-embedded sibling) records "vscode" or custom chatgpt; the
+/// terminal CLI records "cli"/"codex_cli". Anything else is None.
 fn codex_client_source(raw: &str) -> Option<String> {
     match raw {
-        "vscode" => Some("chatgpt".to_string()),
+        "vscode" | "{\"custom\":\"chatgpt\"}" => Some("chatgpt".to_string()),
         "cli" | "codex_cli" => Some("terminal".to_string()),
         _ => None,
     }
@@ -345,6 +398,11 @@ fn codex_client_source(raw: &str) -> Option<String> {
 fn codex_db_path() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
     Ok(join_relative(home, ".codex/state_5.sqlite"))
+}
+
+fn codex_history_db_path() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
+    Ok(join_relative(home, ".codex/thread_history_1.sqlite"))
 }
 
 fn open_codex_db_readonly(path: &Path) -> Result<Connection, String> {
@@ -408,36 +466,6 @@ fn delete_codex_session_in_db(path: &Path, session_id: &str) -> Result<(), Strin
     Err(format!("Codex session not found: {}", session_id))
 }
 
-fn parse_rfc3339_to_ms(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|datetime| datetime.timestamp_millis())
-}
-
-fn extract_output_text_content(content: &Value) -> Option<String> {
-    let Value::Array(items) = content else {
-        return None;
-    };
-    let mut parts = Vec::new();
-    for item in items {
-        if item.get("type").and_then(|v| v.as_str()) != Some("output_text") {
-            continue;
-        }
-        let Some(text) = item.get("text").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            parts.push(trimmed.to_string());
-        }
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("\n"))
-    }
-}
-
 fn truncate_chars(value: String, max_chars: usize) -> String {
     let mut result = String::new();
     for (index, ch) in value.chars().enumerate() {
@@ -457,115 +485,79 @@ pub fn search_codex_messages(
     query_lower: &str,
 ) -> Result<Vec<crate::session::SessionSearchResult>, String> {
     let db_path = codex_db_path()?;
-    if !db_path.exists() {
+    let history_db = codex_history_db_path()?;
+    search_codex_messages_in_db(&db_path, &history_db, query_lower)
+}
+
+fn search_codex_messages_in_db(
+    db_path: &Path,
+    history_db: &Path,
+    query_lower: &str,
+) -> Result<Vec<crate::session::SessionSearchResult>, String> {
+    if !db_path.exists() || !history_db.exists() {
         return Ok(Vec::new());
     }
 
-    let conn = open_codex_db_readonly(&db_path)?;
-    let mut stmt = conn
+    let threads = list_codex_sessions_in_db(db_path)?;
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let thread_map: HashMap<String, SessionSummary> = threads
+        .into_iter()
+        .map(|summary| (summary.id.clone(), summary))
+        .collect();
+
+    let history_conn = open_codex_db_readonly(history_db)?;
+    let mut stmt = history_conn
         .prepare(
-            "SELECT id, title, cwd, model, tokens_used, created_at, updated_at, first_user_message, rollout_path \
-             FROM threads WHERE archived = 0 ORDER BY updated_at DESC",
+            "SELECT thread_id, item_type, created_at_ms, item_json \
+             FROM thread_items \
+             WHERE item_type IN ('userMessage', 'agentMessage', 'reasoning') \
+             ORDER BY thread_id ASC, rollout_ordinal ASC",
         )
         .map_err(|err| err.to_string())?;
 
-    struct ThreadInfo {
-        summary: SessionSummary,
-        rollout_path: String,
-    }
-
     let rows = stmt
         .query_map([], |row| {
-            let id: String = row.get(0)?;
-            let title: Option<String> = row.get(1)?;
-            let project_path: Option<String> = row.get(2)?;
-            let model: Option<String> = row.get(3)?;
-            let tokens_used: Option<u64> = row.get(4)?;
-            let created_at: Option<i64> = row.get(5)?;
-            let updated_at: Option<i64> = row.get(6)?;
-            let first_user_message: Option<String> = row.get(7)?;
-            let rollout_path: Option<String> = row.get(8)?;
-
-            let first_user_message = first_user_message.unwrap_or_default();
-            let title = title
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| {
-                    if first_user_message.trim().is_empty() {
-                        id.clone()
-                    } else {
-                        truncate_chars(first_user_message, 80)
-                    }
-                });
-            let project_path = project_path.unwrap_or_default();
-            let created_at = created_at.unwrap_or(0);
-            let updated_at = updated_at.unwrap_or(created_at);
-            let rollout_path = rollout_path.unwrap_or_default();
-
-            Ok(ThreadInfo {
-                summary: SessionSummary {
-                    id,
-                    title,
-                    project_path,
-                    model,
-                    started_at: created_at.saturating_mul(1000),
-                    updated_at: updated_at.saturating_mul(1000),
-                    message_count: None,
-                    tokens_used,
-                    platform_id: PLATFORM_ID.to_string(),
-                    source: None,
-                },
-                rollout_path,
-            })
+            let thread_id: String = row.get(0)?;
+            let item_type: String = row.get(1)?;
+            let created_at_ms: i64 = row.get(2)?;
+            let item_json: String = row.get(3)?;
+            Ok((thread_id, item_type, created_at_ms, item_json))
         })
         .map_err(|err| err.to_string())?;
 
     let mut results = Vec::new();
+    let mut current_thread_id: Option<String> = None;
+    let mut pending_thinking = String::new();
+
     for row in rows {
-        let thread = match row {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-
-        if thread.rollout_path.is_empty() {
+        let Ok((thread_id, item_type, created_at_ms, item_json)) = row else {
             continue;
+        };
+        let Some(summary) = thread_map.get(&thread_id) else {
+            continue;
+        };
+        if current_thread_id.as_deref() != Some(&thread_id) {
+            current_thread_id = Some(thread_id.clone());
+            pending_thinking.clear();
         }
-
-        let Ok(file) = fs::File::open(&thread.rollout_path) else {
+        let Ok(item) = serde_json::from_str::<Value>(&item_json) else {
             continue;
         };
-        let reader = BufReader::new(file);
-        let mut last_user: Option<String> = None;
-
-        for line in reader.lines() {
-            let line = match line {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let data: Value = match serde_json::from_str(&line) {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let Some(message) = parse_codex_rollout_message(&data) else {
-                continue;
-            };
-            if message.role == "user" {
-                if is_repeated_user_message(last_user.as_deref(), &message) {
-                    continue;
-                }
-                last_user = Some(message.content.clone());
-            } else {
-                last_user = None;
-            }
-            if message.content.to_lowercase().contains(query_lower) {
-                results.push(crate::session::SessionSearchResult {
-                    session_id: thread.summary.id.clone(),
-                    session_title: thread.summary.title.clone(),
-                    project_path: thread.summary.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message,
-                });
-            }
+        let Some(message) =
+            parse_codex_thread_item(&item_type, created_at_ms, &item, &mut pending_thinking)
+        else {
+            continue;
+        };
+        if message.content.to_lowercase().contains(query_lower) {
+            results.push(crate::session::SessionSearchResult {
+                session_id: summary.id.clone(),
+                session_title: summary.title.clone(),
+                project_path: summary.project_path.clone(),
+                platform_id: PLATFORM_ID.to_string(),
+                message,
+            });
         }
     }
     Ok(results)
@@ -583,26 +575,54 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE threads (
                 id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                cwd TEXT NOT NULL,
+                name TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT,
+                cwd TEXT NOT NULL DEFAULT '',
                 model TEXT,
                 tokens_used INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER,
+                updated_at_ms INTEGER,
                 first_user_message TEXT NOT NULL DEFAULT '',
                 rollout_path TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
                 archived_at INTEGER,
-                source TEXT NOT NULL DEFAULT 'cli'
+                source TEXT NOT NULL DEFAULT 'cli',
+                attached_thread_parent_id TEXT
             );",
         )
         .expect("threads table should create");
         (dir, db_path)
     }
 
+    fn create_test_history_db(dir: &Path) -> PathBuf {
+        let history_path = dir.join("thread_history_1.sqlite");
+        let conn = Connection::open(&history_path).expect("history sqlite db should create");
+        conn.execute_batch(
+            "CREATE TABLE thread_items (
+                thread_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL DEFAULT '',
+                rollout_ordinal INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                item_json TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                updated_at_ordinal INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .expect("thread_items table should create");
+        history_path
+    }
+
     #[test]
     fn codex_client_source_maps_known_values() {
         assert_eq!(codex_client_source("vscode").as_deref(), Some("chatgpt"));
+        assert_eq!(
+            codex_client_source("{\"custom\":\"chatgpt\"}").as_deref(),
+            Some("chatgpt")
+        );
         assert_eq!(codex_client_source("cli").as_deref(), Some("terminal"));
         assert_eq!(
             codex_client_source("codex_cli").as_deref(),
@@ -725,64 +745,104 @@ mod tests {
     }
 
     #[test]
-    fn parses_user_turn_item_as_user_message() {
-        // Shape written by current Codex builds (rollout 2026-09): the user's
-        // prompt arrives as a completed item, not as a `user_message` event.
-        let line = serde_json::json!({
-            "timestamp": "2026-09-21T02:16:55.123Z",
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "item": {
-                    "type": "UserMessage",
-                    "id": "item-1",
-                    "content": [{ "type": "text", "text": "  帮我看下这个 bug\n" }]
-                }
-            }
-        });
-        let message = parse_codex_rollout_message(&line).expect("user item should parse");
-        assert_eq!(message.role, "user");
-        assert_eq!(message.content, "帮我看下这个 bug");
-        assert!(message.timestamp > 0);
+    fn list_filters_subagents_and_uses_latest_title_and_ms_timestamps() {
+        let (_dir, db_path) = create_test_codex_db();
+        let conn = Connection::open(&db_path).expect("db should open");
+        conn.execute(
+            "INSERT INTO threads (id, name, title, preview, cwd, created_at, updated_at, created_at_ms, updated_at_ms, first_user_message, source, attached_thread_parent_id)
+             VALUES ('t-cli', 'Named Session', 'raw title', 'preview text', '/repo', 1, 2, 1790000001000, 1790000002000, 'first msg', 'cli', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, name, title, preview, cwd, created_at, updated_at, created_at_ms, updated_at_ms, first_user_message, source, attached_thread_parent_id)
+             VALUES ('t-preview', NULL, '', 'preview wins', '/repo', 1, 3, 0, 0, 'first msg', 'vscode', NULL)",
+            [],
+        )
+        .unwrap();
+        // Subagent + attached child + exec should be filtered out.
+        conn.execute(
+            "INSERT INTO threads (id, title, cwd, source) VALUES ('t-sub', 'sub', '/repo', '{\"subagent\":{\"other\":\"guardian\"}}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, title, cwd, source, attached_thread_parent_id) VALUES ('t-child', 'child', '/repo', 'cli', 't-cli')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, title, cwd, source) VALUES ('t-exec', 'exec', '/repo', 'exec')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let list = list_codex_sessions_in_db(&db_path).expect("list ok");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "t-cli");
+        assert_eq!(list[0].title, "Named Session");
+        assert_eq!(list[0].started_at, 1790000001000);
+        assert_eq!(list[0].updated_at, 1790000002000);
+        assert_eq!(list[0].source.as_deref(), Some("terminal"));
+
+        assert_eq!(list[1].id, "t-preview");
+        assert_eq!(list[1].title, "preview wins");
+        assert_eq!(list[1].started_at, 1000);
+        assert_eq!(list[1].updated_at, 3000);
+        assert_eq!(list[1].source.as_deref(), Some("chatgpt"));
     }
 
     #[test]
-    fn ignores_non_user_completed_items() {
-        let line = serde_json::json!({
-            "timestamp": "2026-09-21T02:16:55.123Z",
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "item": { "type": "AgentMessage", "id": "item-2", "content": [{ "type": "text", "text": "hi" }] }
-            }
-        });
-        assert!(parse_codex_rollout_message(&line).is_none());
-    }
+    fn thread_history_db_parses_user_reasoning_agent_and_search() {
+        let (dir, db_path) = create_test_codex_db();
+        let history_db = create_test_history_db(dir.path());
 
-    #[test]
-    fn repeated_user_prompt_is_dropped_but_a_later_repeat_is_kept() {
-        let user = SessionMessage::new("user", "继续", 1);
-        let assistant = SessionMessage::new("assistant", "好的", 2);
+        let state_conn = Connection::open(&db_path).unwrap();
+        state_conn
+            .execute(
+                "INSERT INTO threads (id, title, cwd, source) VALUES ('t1', 'Bug Hunt', '/repo', 'cli')",
+                [],
+            )
+            .unwrap();
 
-        assert!(!is_repeated_user_message(None, &user));
-        // Same prompt twice with nothing in between: the second is the
-        // legacy/current duplicate and must go.
-        assert!(is_repeated_user_message(Some("继续"), &user));
-        // A genuine repeat after a reply still shows: the reader clears the
-        // tracker whenever an assistant message is emitted.
-        assert!(!is_repeated_user_message(None, &user));
-        assert!(!is_repeated_user_message(Some("好的"), &assistant));
-    }
+        let hist_conn = Connection::open(&history_db).unwrap();
+        hist_conn
+            .execute(
+                "INSERT INTO thread_items (thread_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
+                 VALUES ('t1', 'i1', 1, 1000, '{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\" 查一下 bug \"}]}', 'userMessage')",
+                [],
+            )
+            .unwrap();
+        hist_conn
+            .execute(
+                "INSERT INTO thread_items (thread_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
+                 VALUES ('t1', 'i2', 2, 1100, '{\"type\":\"reasoning\",\"summary\":[\"Checking logs\"],\"content\":[]}', 'reasoning')",
+                [],
+            )
+            .unwrap();
+        hist_conn
+            .execute(
+                "INSERT INTO thread_items (thread_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
+                 VALUES ('t1', 'i3', 3, 1200, '{\"type\":\"agentMessage\",\"text\":\"Found the root cause\"}', 'agentMessage')",
+                [],
+            )
+            .unwrap();
 
-    #[test]
-    fn legacy_user_message_event_still_parses() {
-        let line = serde_json::json!({
-            "timestamp": "2025-05-01T02:16:55.123Z",
-            "type": "event_msg",
-            "payload": { "type": "user_message", "message": "老格式的提问" }
-        });
-        let message = parse_codex_rollout_message(&line).expect("legacy event should parse");
-        assert_eq!(message.role, "user");
-        assert_eq!(message.content, "老格式的提问");
+        let msgs = get_codex_messages_in_db(&history_db, "t1", 0, 10).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].content, "查一下 bug");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].content, "Found the root cause");
+        assert_eq!(msgs[1].thinking.as_deref(), Some("Checking logs"));
+
+        let (last_u, last_a) = last_codex_messages_in_db(&history_db, "t1").unwrap();
+        assert_eq!(last_u.unwrap().content, "查一下 bug");
+        assert_eq!(last_a.unwrap().content, "Found the root cause");
+
+        let hits = search_codex_messages_in_db(&db_path, &history_db, "root cause").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_title, "Bug Hunt");
     }
 }

@@ -5,13 +5,13 @@ import { Activity, Blocks, ChartColumn, FolderOpen, Gauge, Globe2, MessagesSquar
 import { useAppStore } from '@/stores/app'
 import { useSkillsStore } from '@/stores/skills'
 import { usePluginsStore } from '@/stores/plugins'
-import { STATS_PLATFORM_ID, useSessionsStore } from '@/stores/sessions'
+import { LIVE_PLATFORM_ID, STATS_PLATFORM_ID, useSessionsStore } from '@/stores/sessions'
 import {
+  isMonitorSessionActiveOrUnread,
+  platformToMonitorAgent,
   useSessionMonitorStore,
-  monitorStatusRank,
+  type AgentSessionState,
   type MonitorAgent,
-  type MonitorTab,
-  type SessionState,
 } from '@/stores/session-monitor'
 import { useSwitchStore } from '@/stores/switch'
 import { useToast } from '@/composables/useToast'
@@ -41,10 +41,11 @@ async function handleSettingsChange() {
   if (appStore.currentTab === 'plugins') {
     await skillsStore.refreshPlatforms()
   } else if (appStore.currentTab === 'sessions') {
-    await sessionsStore.refreshPlatforms(true)
-  } else if (appStore.currentTab === 'monitor') {
-    await sessionMonitorStore.loadAvailability(true)
-    await sessionMonitorStore.refresh()
+    await Promise.all([
+      sessionsStore.refreshPlatforms(true),
+      sessionMonitorStore.loadAvailability(true),
+      sessionMonitorStore.refresh({ background: true }),
+    ])
   } else if (appStore.currentTab === 'accounts') {
     if (switchStore.selectedAgent) await switchStore.loadSelectedAgent()
   }
@@ -105,19 +106,13 @@ async function handleClearSessionDirectory() {
 const tabs = [
   { id: 'plugins' as const, labelKey: 'ui.plugins_tab', icon: Blocks },
   { id: 'sessions' as const, labelKey: 'ui.sessions_tab', icon: MessagesSquare },
-  { id: 'monitor' as const, labelKey: 'ui.monitor_tab', icon: Activity },
   { id: 'accounts' as const, labelKey: 'ui.accounts_tab', icon: UserRound },
 ]
 
 async function handleTabClick(tabId: typeof tabs[number]['id']) {
-  // Monitor: flip loading on *before* the view mounts so the first paint
-  // already shows the wave loader (Pinia store HMR / cold IPC shouldn't look
-  // like a frozen tab switch).
-  if (tabId === 'monitor') {
-    sessionMonitorStore.beginEnter()
-  }
   appStore.switchTab(tabId)
   if (tabId === 'sessions') {
+    sessionMonitorStore.initialize()
     sessionsStore.isLoading = true
     sessionsStore.refreshPlatforms().finally(() => {
       sessionsStore.isLoading = false
@@ -140,37 +135,35 @@ async function handleRefresh() {
     await pluginsStore.refreshPlatforms()
   } else if (appStore.currentTab === 'sessions') {
     sessionsStore.isLoading = true
-    await sessionsStore.refreshPlatforms(true)
-    sessionsStore.isLoading = false
+    try {
+      await Promise.all([
+        sessionsStore.refreshPlatforms(true),
+        sessionMonitorStore.refresh({ background: true }),
+      ])
+    } finally {
+      sessionsStore.isLoading = false
+    }
   } else if (appStore.currentTab === 'accounts') {
     if (switchStore.selectedAgent) await switchStore.loadSelectedAgent()
-  } else if (appStore.currentTab === 'monitor') {
-    await sessionMonitorStore.refresh()
   }
 }
 
 function getSidebarItems() {
   if (appStore.currentTab === 'sessions') {
-    // "All" is the statistics view: it aggregates every Agent, so it leads the
-    // list and carries the sum of the per-platform counts next to it. With no
-    // sessions at all there is nothing to aggregate — keep the empty state.
-    if (sessionsStore.platforms.length === 0) return []
+    const liveItem = { id: LIVE_PLATFORM_ID, display_name: t('session.live_tab') }
+    if (sessionsStore.platforms.length === 0) {
+      return [liveItem]
+    }
     const total = sessionsStore.platforms.reduce(
       (sum, platform) => sum + (Number(platform.session_count) || 0),
       0,
     )
     return [
+      liveItem,
       { id: STATS_PLATFORM_ID, display_name: t('session.stats_all'), session_count: total },
       ...sessionsStore.platforms,
     ]
   }
-  if (appStore.currentTab === 'monitor') return [
-    { id: 'all', display_name: t('session_monitor.agent_all') },
-    ...sessionMonitorStore.visibleAgents.map(agent => ({
-      id: agent,
-      display_name: t(`session_monitor.agent_${agent}`),
-    })),
-  ]
   if (appStore.currentTab === 'accounts') return [
     { id: 'codex', display_name: 'Codex' },
     { id: 'claude-code', display_name: 'Claude Code' },
@@ -187,62 +180,42 @@ function platformLabel(item: { id: string; display_name?: string }) {
 
 function getSelectedId() {
   if (appStore.currentTab === 'sessions') return sessionsStore.selectedPlatformId
-  if (appStore.currentTab === 'monitor') return sessionMonitorStore.activeAgent
   if (appStore.currentTab === 'accounts') return switchStore.selectedAgent
   return pluginsStore.selectedPlatformId
 }
 
-function monitorUnreadCount(agent: string) {
-  return agent === 'all'
-    ? sessionMonitorStore.totalUnread
-    : sessionMonitorStore.unreadForAgent(agent as MonitorAgent)
-}
-
-function getAgentSessions(agentId: string): SessionState[] {
-  if (agentId === 'all') {
-    return sessionMonitorStore.displaySessions
+function getSidebarLatestLiveSession(itemId: string): AgentSessionState | undefined {
+  if (itemId === LIVE_PLATFORM_ID) {
+    return sessionMonitorStore.allSessions.find(isMonitorSessionActiveOrUnread)
   }
-  return sessionMonitorStore.snapshots[agentId as MonitorAgent]?.sessions ?? []
+  const agent = platformToMonitorAgent(itemId)
+  if (!agent) return undefined
+  return sessionMonitorStore.getPlatformLiveSessions(itemId)[0]
 }
 
-function getAgentLatestSession(agentId: string): SessionState | undefined {
-  const sessions = getAgentSessions(agentId)
-  if (sessions.length === 0) return undefined
-  if (agentId === 'all') {
-    return sessionMonitorStore.displaySessions[0]
-  }
-  return [...sessions].sort((a, b) => {
-    const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
-    if (rank !== 0) return rank
-    return b.updatedAt - a.updatedAt
-  })[0]
+function getSidebarLiveStatus(itemId: string): 'running' | 'waiting' | 'unread' | null {
+  if (itemId === LIVE_PLATFORM_ID) return sessionMonitorStore.overallLatestStatus
+  const agent = platformToMonitorAgent(itemId)
+  if (!agent) return null
+  return sessionMonitorStore.getAgentActiveStatus(agent)
 }
 
-function getAgentLatestStatus(agentId: string): 'running' | 'waiting' | 'unread' | 'ended' | null {
-  const session = getAgentLatestSession(agentId)
-  if (!session) return null
-  if (session.status === 'ended' && session.unread) return 'unread'
-  if (session.status === 'waiting') return 'waiting'
-  if (session.status === 'running') return 'running'
-  return 'ended'
-}
-
-function getAgentLatestTooltip(agentId: string): string {
-  const session = getAgentLatestSession(agentId)
+function getSidebarStatusTooltip(itemId: string): string {
+  const session = getSidebarLatestLiveSession(itemId)
   if (!session) return ''
-  const status = getAgentLatestStatus(agentId)
+  const status = getSidebarLiveStatus(itemId)
   let statusText = ''
   if (status === 'running') {
     statusText = t('session_monitor.status_running')
   } else if (status === 'waiting') {
     statusText = t('session_monitor.status_waiting')
   } else if (status === 'unread') {
-    const unread = monitorUnreadCount(agentId)
+    const unread = itemId === LIVE_PLATFORM_ID
+      ? sessionMonitorStore.liveSummary.unread
+      : sessionMonitorStore.unreadForAgent(session.agent as MonitorAgent)
     statusText = unread > 1
       ? `${t('session_monitor.status_unread')} (${unread})`
       : t('session_monitor.status_unread')
-  } else {
-    statusText = t('session_monitor.status_ended')
   }
   const promptText = compactSessionPreview(session.userPrompt)
   const prompt = promptText ? ` · ${promptText}` : ''
@@ -250,8 +223,7 @@ function getAgentLatestTooltip(agentId: string): string {
 }
 
 async function handleItemClick(id: string) {
-  if (appStore.currentTab === 'sessions') sessionsStore.selectPlatform(id)
-  else if (appStore.currentTab === 'monitor') sessionMonitorStore.activeAgent = id as MonitorTab
+  if (appStore.currentTab === 'sessions') await sessionsStore.selectPlatform(id)
   else if (appStore.currentTab === 'accounts') await switchStore.selectAgent(id)
   else {
     await pluginsStore.selectPlatform(id)
@@ -373,30 +345,43 @@ function isItemMuted(id: string) {
         >
           <div class="flex items-center justify-between w-full">
             <span class="ah-platform-item__label">
+              <Activity
+                v-if="item.id === LIVE_PLATFORM_ID"
+                :size="15"
+                class="ah-platform-item__icon"
+              />
               <ChartColumn
-                v-if="item.id === STATS_PLATFORM_ID"
+                v-else-if="item.id === STATS_PLATFORM_ID"
                 :size="15"
                 class="ah-platform-item__icon"
               />
               <AgentIcon v-else :agent-id="item.id" class="ah-platform-item__icon" />
               <span class="ah-platform-item__name">{{ platformLabel(item) }}</span>
             </span>
-            <span v-if="appStore.currentTab === 'sessions' && item.session_count != null" class="ah-platform-item__count">
-              {{ item.session_count }}
-            </span>
+            <div v-if="appStore.currentTab === 'sessions'" class="flex items-center gap-1.5 shrink-0">
+              <span
+                v-if="getSidebarLiveStatus(item.id)"
+                class="ah-platform-item__status-dot"
+                :class="`is-${getSidebarLiveStatus(item.id)}`"
+                v-tooltip:right.clamp="getSidebarStatusTooltip(item.id)"
+                :aria-label="getSidebarStatusTooltip(item.id)"
+              />
+              <span
+                v-if="item.id === LIVE_PLATFORM_ID && sessionMonitorStore.liveSummary.unread > 0"
+                class="ah-platform-item__count"
+              >
+                {{ sessionMonitorStore.liveSummary.unread }}
+              </span>
+              <span v-else-if="item.session_count != null" class="ah-platform-item__count">
+                {{ item.session_count }}
+              </span>
+            </div>
             <span
               v-else-if="appStore.currentTab === 'plugins' && pluginsStore.searchQuery && (pluginsStore.platformMatchCounts[item.id] || 0) > 0"
               class="ah-platform-item__count ah-platform-item__count--search"
             >
               {{ pluginsStore.platformMatchCounts[item.id] }}
             </span>
-            <span
-              v-else-if="appStore.currentTab === 'monitor' && getAgentLatestStatus(item.id)"
-              class="ah-platform-item__status-dot"
-              :class="`is-${getAgentLatestStatus(item.id)}`"
-              v-tooltip:right.clamp="getAgentLatestTooltip(item.id)"
-              :aria-label="getAgentLatestTooltip(item.id)"
-            />
           </div>
         </button>
         <p v-if="getSidebarItems().length === 0" class="text-sm p-3" style="color: var(--ink-3)">
@@ -574,21 +559,22 @@ function isItemMuted(id: string) {
   gap: 8px;
   padding: 6px 9px;
   height: 30px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
+  transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft), box-shadow var(--dur-fast) var(--ease-soft);
 }
 .ah-nav-item:hover { background: var(--hover); color: var(--ink); }
 .ah-nav-item.is-active {
-  background: var(--hover);
+  background: var(--surface);
+  border-color: var(--frost-border);
   color: var(--ink);
   font-weight: 600;
-  box-shadow: none;
+  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
 }
 .ah-nav-item__icon { flex-shrink: 0; color: var(--ink-2); transition: color var(--dur-fast) var(--ease-soft); }
 .ah-nav-item:hover .ah-nav-item__icon { color: var(--ink); }

@@ -65,12 +65,16 @@ fn preferred_profile_dir() -> Result<Option<PathBuf>, String> {
     if dirs.is_empty() {
         return Ok(None);
     }
-    let web = dirs.iter().find(|dir| {
-        dir.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n == "web")
-    });
-    Ok(Some(web.cloned().unwrap_or_else(|| dirs[0].clone())))
+    let find_named = |target: &str| {
+        dirs.iter()
+            .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some(target))
+            .cloned()
+    };
+    Ok(Some(
+        find_named("desktop")
+            .or_else(|| find_named("web"))
+            .unwrap_or_else(|| dirs[0].clone()),
+    ))
 }
 
 fn patch_path(profile: &Path) -> PathBuf {
@@ -179,34 +183,45 @@ fn remove_plugin_files(dir: &Path) {
 }
 
 pub fn dsh_hook_status() -> Result<HookStatus, String> {
-    let Some(profile) = preferred_profile_dir()? else {
+    let dirs = dsh_profile_dirs()?;
+    if dirs.is_empty() {
         return Ok(HookStatus {
             installed: false,
             config_path: profiles_root()?
-                .join("web")
+                .join("desktop")
                 .join("cordis.patch.yml")
                 .display()
                 .to_string(),
             command: PLUGIN_NAME.to_string(),
             managed_handler_count: 0,
             issue: Some(
-                "未找到 DeepSeek Harness profile。请先启动一次 dsh（例如 `dsh web`）。".into(),
+                "未找到 DeepSeek Harness profile。请先启动一次 DeepSeek Harness 或 `dsh web`。".into(),
             ),
         });
-    };
-    let path = patch_path(&profile);
-    let content = read_existing(&path)?;
-    let items = parse_patch(&content).unwrap_or_default();
-    let in_patch = items.iter().any(entry_inserts_ours);
-    let files_ok = plugin_installed_on_disk(&profile);
-    let installed = in_patch && files_ok;
+    }
+    let primary = preferred_profile_dir()?.expect("non-empty profile list");
+    let path = patch_path(&primary);
+
+    let mut all_installed = true;
+    let mut any_artifact_exists = hoisted_plugin_dir().is_ok_and(|dir| dir.exists());
+
+    for dir in &dirs {
+        let p = patch_path(dir);
+        let content = read_existing(&p)?;
+        let items = parse_patch(&content).unwrap_or_default();
+        let in_patch = items.iter().any(entry_inserts_ours);
+        let files_ok = plugin_installed_on_disk(dir);
+        any_artifact_exists |= in_patch || plugin_dir(dir).exists();
+        if !(in_patch && files_ok) {
+            all_installed = false;
+        }
+    }
+
+    let installed = all_installed;
     let issue = if installed {
         None
-    } else if in_patch
-        || plugin_dir(&profile).exists()
-        || hoisted_plugin_dir().is_ok_and(|dir| dir.exists())
-    {
-        Some("DeepSeek Harness 监听插件为旧版本，请点击「重置插件」。".into())
+    } else if any_artifact_exists {
+        Some("DeepSeek Harness 监听插件为旧版本或部分 profile 未同步，请点击「重置插件」。".into())
     } else {
         None
     };
@@ -214,7 +229,7 @@ pub fn dsh_hook_status() -> Result<HookStatus, String> {
         installed,
         config_path: path.display().to_string(),
         command: PLUGIN_NAME.to_string(),
-        managed_handler_count: if in_patch { 1 } else { 0 },
+        managed_handler_count: if any_artifact_exists { 1 } else { 0 },
         issue,
     })
 }
@@ -351,6 +366,8 @@ mod tests {
         assert!(PLUGIN_INDEX.contains("agent/pre-step"));
         assert!(PLUGIN_INDEX.contains("agent/turn-stopping"));
         assert!(PLUGIN_INDEX.contains("tools/pre-execute"));
+        assert!(PLUGIN_INDEX.contains("tools/result"));
+        assert!(!PLUGIN_INDEX.contains("tools/post-execute"));
         assert!(PLUGIN_INDEX.contains("PermissionRequest"));
         assert!(PLUGIN_INDEX.contains("origin === 'subagent'"));
         assert!(PLUGIN_INDEX.contains("Never surface monitor I/O"));

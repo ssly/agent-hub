@@ -1,65 +1,68 @@
 /* ============================================================
-   Agent Hub — Notion Zen Ink Design System v2.0
-   Notion 极简水墨风 | 纯净纸感 + 松烟炭墨 + 远山墨青
+   Agent Hub — Glacier Frost Design System v3.0
+   晴雪微蓝 | 清澈透气 + 冰蓝微光 + 极夜星雪
    ============================================================ */
 
-/* ----- 1. Design Tokens: Notion Ink Light (Default) ----- */
+/* ----- 1. Design Tokens: Glacier Frost Light (Default) ----- */
 :root,
 :root[data-theme="light"] {
-  /* Surfaces - Notion clean paper tone */
-  --canvas:        #FFFFFF;
+  /* Surfaces - Crisp winter snow paper & frosted glass */
+  --canvas:        #FAFCFF;
   --surface:       #FFFFFF;
-  --sunken:        #F7F6F3;
-  --hover:         #EFEFED;
-  --active:        #E5E5E2;
+  --surface-glass: rgba(255, 255, 255, 0.80);
+  --sunken:        #F2F6FC;
+  --hover:         #EAF2FC;
+  --active:        #DCEAF9;
 
-  /* Ink (Text) - Deep Pine-soot Carbon (高清晰对比度，告别发灰) */
-  --ink:           #191918;
-  --ink-2:         #383836;
-  --ink-3:         #5C5C58;
-  --ink-4:         #8C8C87;
+  /* Ink (Text) - Cool Glacial Slate */
+  --ink:           #0F172A;
+  --ink-2:         #334155;
+  --ink-3:         #64748B;
+  --ink-4:         #94A3B8;
 
-  /* Accents - 远山墨青 (Prussian Blue / Deep Ink Cyan) & 赭石琥珀 */
-  --accent:        #2C5E8A;
-  --accent-soft:   rgba(44, 94, 138, 0.08);
-  --accent-mid:    rgba(44, 94, 138, 0.16);
-  --accent-strong: #1D4363;
-  --highlight:     #C28A3E;
-  --highlight-soft: rgba(194, 138, 62, 0.10);
-  --highlight-mid:  rgba(194, 138, 62, 0.20);
+  /* Accents - Glacier Blue & Frost Sky */
+  --accent:        #3B82F6;
+  --accent-soft:   rgba(59, 130, 246, 0.08);
+  --accent-mid:    rgba(59, 130, 246, 0.16);
+  --accent-strong: #2563EB;
+  --highlight:     #0EA5E9;
+  --highlight-soft: rgba(14, 165, 233, 0.09);
+  --highlight-mid:  rgba(14, 165, 233, 0.18);
   --on-accent:     #FFFFFF;
+  --frost-border:  rgba(147, 197, 253, 0.45);
+  --frost-glow:    rgba(147, 197, 253, 0.24);
 
   /* Background atmosphere */
   --paper-grain:   none;
   --canvas-wash:   none;
 
   /* Semantic */
-  --success:       #448361;
-  --success-soft:  rgba(68, 131, 97, 0.10);
-  --warning:       #C27A2F;
-  --warning-soft:  rgba(194, 122, 47, 0.10);
-  --danger:        #C44536;
-  --danger-soft:   rgba(196, 69, 54, 0.10);
+  --success:       #10B981;
+  --success-soft:  rgba(16, 185, 129, 0.10);
+  --warning:       #D97706;
+  --warning-soft:  rgba(217, 119, 6, 0.10);
+  --danger:        #E11D48;
+  --danger-soft:   rgba(225, 29, 72, 0.09);
   /* Traffic-light dots (monitor capability + live status) */
-  --signal-red:    #E03E3E;
-  --signal-yellow: #DFAB01;
-  --signal-green:  #0F7B6C;
+  --signal-red:    #F43F5E;
+  --signal-yellow: #EAB308;
+  --signal-green:  #10B981;
 
   /* Lines */
-  --hairline:      rgba(55, 53, 47, 0.09);
-  --border:        rgba(55, 53, 47, 0.14);
-  --border-strong: rgba(55, 53, 47, 0.24);
+  --hairline:      rgba(15, 41, 77, 0.07);
+  --border:        rgba(15, 41, 77, 0.11);
+  --border-strong: rgba(59, 130, 246, 0.28);
 
-  /* Shadows - Notion light airy diffusion */
-  --shadow-mist:  0 1px 2px rgba(15, 15, 15, 0.04), 0 1px 1px rgba(15, 15, 15, 0.02);
-  --shadow-soft:  0 2px 6px rgba(15, 15, 15, 0.06), 0 1px 3px rgba(15, 15, 15, 0.04);
-  --shadow-modal: 0 16px 36px rgba(15, 15, 15, 0.14), 0 4px 12px rgba(15, 15, 15, 0.08);
+  /* Shadows - Airy glacial diffusion */
+  --shadow-mist:  0 1px 2px rgba(15, 38, 72, 0.04), 0 1px 1px rgba(59, 130, 246, 0.02);
+  --shadow-soft:  0 6px 18px rgba(15, 38, 72, 0.06), 0 1px 3px rgba(59, 130, 246, 0.05);
+  --shadow-modal: 0 20px 50px rgba(15, 38, 72, 0.14), 0 0 0 1px rgba(147, 197, 253, 0.30);
 
-  /* Radius - Crisp Minimal Scale */
-  --radius-xs:   2px;
-  --radius-sm:   2px;
-  --radius-md:   3px;
-  --radius-lg:   4px;
+  /* Radius - Smooth Modern Scale */
+  --radius-xs:   6px;
+  --radius-sm:   8px;
+  --radius-md:   12px;
+  --radius-lg:   16px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -69,7 +72,7 @@
   --dur-base:  180ms;
   --dur-slow:  240ms;
 
-  /* Fonts - Clean Notion Typography */
+  /* Fonts - Clean Typography */
   --font-sans:  'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-serif: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', sans-serif;
   --font-mono:  'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace;
@@ -83,94 +86,98 @@
   --ah-icon-chip-md: 36px;
   --ah-icon-chip-sm: 30px;
 
-  /* Avatar palette */
-  --ah-avatar-1: #557A95; --ah-avatar-2: #738A6E; --ah-avatar-3: #B07A3E;
-  --ah-avatar-4: #9A7B5F; --ah-avatar-5: #6E6E80; --ah-avatar-6: #B88E3E;
-  --ah-avatar-7: #4F807D; --ah-avatar-8: #8F5E6F;
-  --ah-avatar-1-bg: rgba(85, 122, 149, 0.12); --ah-avatar-2-bg: rgba(115, 138, 110, 0.12);
-  --ah-avatar-3-bg: rgba(176, 122, 62, 0.12);  --ah-avatar-4-bg: rgba(154, 123, 95, 0.12);
-  --ah-avatar-5-bg: rgba(110, 110, 128, 0.12); --ah-avatar-6-bg: rgba(184, 142, 62, 0.12);
-  --ah-avatar-7-bg: rgba(79, 128, 125, 0.12);  --ah-avatar-8-bg: rgba(143, 94, 111, 0.12);
+  /* Avatar palette - Cool Winter Pastels */
+  --ah-avatar-1: #2563EB; --ah-avatar-2: #0D9488; --ah-avatar-3: #0284C7;
+  --ah-avatar-4: #6366F1; --ah-avatar-5: #4F46E5; --ah-avatar-6: #0891B2;
+  --ah-avatar-7: #059669; --ah-avatar-8: #DB2777;
+  --ah-avatar-1-bg: rgba(37, 99, 235, 0.10);  --ah-avatar-2-bg: rgba(13, 148, 136, 0.10);
+  --ah-avatar-3-bg: rgba(2, 132, 199, 0.10);  --ah-avatar-4-bg: rgba(99, 102, 241, 0.10);
+  --ah-avatar-5-bg: rgba(79, 70, 229, 0.10);  --ah-avatar-6-bg: rgba(8, 145, 178, 0.10);
+  --ah-avatar-7-bg: rgba(5, 150, 105, 0.10);  --ah-avatar-8-bg: rgba(219, 39, 119, 0.10);
 }
 
-/* ----- Notion Ink Night Theme ----- */
+/* ----- Polar Night Theme ----- */
 :root[data-theme="night"] {
-  --canvas:        #191919;
-  --surface:       #202020;
-  --sunken:        #141414;
-  --hover:         rgba(255, 255, 255, 0.055);
-  --active:        rgba(255, 255, 255, 0.10);
+  --canvas:        #0B111E;
+  --surface:       #111A2B;
+  --surface-glass: rgba(17, 26, 43, 0.80);
+  --sunken:        #0E1625;
+  --hover:         rgba(147, 197, 253, 0.08);
+  --active:        rgba(147, 197, 253, 0.14);
 
-  --ink:           #F5F5F4;
-  --ink-2:         #D6D3D1;
-  --ink-3:         #A8A29E;
-  --ink-4:         #78716C;
+  --ink:           #F1F5F9;
+  --ink-2:         #CBD5E1;
+  --ink-3:         #94A3B8;
+  --ink-4:         #64748B;
 
-  --accent:        #6B9EC7;
-  --accent-soft:   rgba(107, 158, 199, 0.12);
-  --accent-mid:    rgba(107, 158, 199, 0.22);
-  --accent-strong: #8FBCE0;
-  --highlight:     #D9A862;
-  --highlight-soft: rgba(217, 168, 98, 0.12);
-  --highlight-mid:  rgba(217, 168, 98, 0.24);
+  --accent:        #60A5FA;
+  --accent-soft:   rgba(96, 165, 250, 0.13);
+  --accent-mid:    rgba(96, 165, 250, 0.24);
+  --accent-strong: #93C5FD;
+  --highlight:     #38BDF8;
+  --highlight-soft: rgba(56, 189, 248, 0.12);
+  --highlight-mid:  rgba(56, 189, 248, 0.24);
   --on-accent:     #FFFFFF;
+  --frost-border:  rgba(96, 165, 250, 0.32);
+  --frost-glow:    rgba(56, 189, 248, 0.18);
 
   --paper-grain:   none;
   --canvas-wash:   none;
 
-  --success:       #57A773;
-  --success-soft:  rgba(87, 167, 115, 0.12);
-  --warning:       #DFA056;
-  --warning-soft:  rgba(223, 160, 86, 0.12);
-  --danger:        #E05A47;
-  --danger-soft:   rgba(224, 90, 71, 0.12);
-  --signal-red:    #FF5252;
-  --signal-yellow: #FFC107;
-  --signal-green:  #2ECC71;
+  --success:       #34D399;
+  --success-soft:  rgba(52, 211, 153, 0.13);
+  --warning:       #FBBF24;
+  --warning-soft:  rgba(251, 191, 36, 0.13);
+  --danger:        #FB7185;
+  --danger-soft:   rgba(251, 113, 133, 0.13);
+  --signal-red:    #FB7185;
+  --signal-yellow: #FACC15;
+  --signal-green:  #34D399;
 
-  --hairline:      rgba(255, 255, 255, 0.07);
-  --border:        rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(255, 255, 255, 0.22);
+  --hairline:      rgba(148, 184, 232, 0.10);
+  --border:        rgba(148, 184, 232, 0.16);
+  --border-strong: rgba(147, 197, 253, 0.32);
 
-  --shadow-mist:  0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-soft:  0 4px 14px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.25);
-  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-mist:  0 1px 3px rgba(2, 6, 16, 0.35);
+  --shadow-soft:  0 6px 18px rgba(2, 6, 16, 0.45), 0 1px 3px rgba(2, 6, 16, 0.28);
+  --shadow-modal: 0 24px 56px rgba(2, 6, 16, 0.72), 0 0 0 1px rgba(96, 165, 250, 0.22);
 
   /* Avatar night palette */
-  --ah-avatar-1: #80A8C4; --ah-avatar-2: #9DB090; --ah-avatar-3: #C98F50;
-  --ah-avatar-4: #BDA07E; --ah-avatar-5: #9292A6; --ah-avatar-6: #D9C07A;
-  --ah-avatar-7: #6FA9A5; --ah-avatar-8: #B5849A;
-  --ah-avatar-1-bg: rgba(128, 168, 196, 0.18); --ah-avatar-2-bg: rgba(157, 176, 144, 0.18);
-  --ah-avatar-3-bg: rgba(201, 143, 80, 0.18);  --ah-avatar-4-bg: rgba(189, 160, 126, 0.18);
-  --ah-avatar-5-bg: rgba(146, 146, 166, 0.18); --ah-avatar-6-bg: rgba(217, 192, 122, 0.18);
-  --ah-avatar-7-bg: rgba(111, 169, 165, 0.18); --ah-avatar-8-bg: rgba(181, 132, 154, 0.18);
+  --ah-avatar-1: #60A5FA; --ah-avatar-2: #2DD4BF; --ah-avatar-3: #38BDF8;
+  --ah-avatar-4: #818CF8; --ah-avatar-5: #A78BFA; --ah-avatar-6: #22D3EE;
+  --ah-avatar-7: #34D399; --ah-avatar-8: #F472B6;
+  --ah-avatar-1-bg: rgba(96, 165, 250, 0.16);  --ah-avatar-2-bg: rgba(45, 212, 191, 0.16);
+  --ah-avatar-3-bg: rgba(56, 189, 248, 0.16);  --ah-avatar-4-bg: rgba(129, 140, 248, 0.16);
+  --ah-avatar-5-bg: rgba(167, 139, 250, 0.16); --ah-avatar-6-bg: rgba(34, 211, 238, 0.16);
+  --ah-avatar-7-bg: rgba(52, 211, 153, 0.16);  --ah-avatar-8-bg: rgba(244, 114, 182, 0.16);
 }
 
 /* System dark mode auto */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
-    --canvas: #191919; --surface: #202020; --sunken: #141414;
-    --hover: rgba(255, 255, 255, 0.055); --active: rgba(255, 255, 255, 0.10);
-    --ink: #EBEBEA; --ink-2: #A5A5A2; --ink-3: #72726F; --ink-4: #4A4A47;
-    --accent: #6B9EC7; --accent-soft: rgba(107,158,199,.12); --accent-mid: rgba(107,158,199,.22);
-    --accent-strong: #8FBCE0; --highlight: #D9A862; --highlight-soft: rgba(217,168,98,.12);
-    --highlight-mid: rgba(217,168,98,.24); --on-accent: #FFFFFF;
+    --canvas: #0B111E; --surface: #111A2B; --surface-glass: rgba(17, 26, 43, 0.80); --sunken: #0E1625;
+    --hover: rgba(147, 197, 253, 0.08); --active: rgba(147, 197, 253, 0.14);
+    --ink: #F1F5F9; --ink-2: #CBD5E1; --ink-3: #94A3B8; --ink-4: #64748B;
+    --accent: #60A5FA; --accent-soft: rgba(96,165,250,.13); --accent-mid: rgba(96,165,250,.24);
+    --accent-strong: #93C5FD; --highlight: #38BDF8; --highlight-soft: rgba(56,189,248,.12);
+    --highlight-mid: rgba(56,189,248,.24); --on-accent: #FFFFFF;
+    --frost-border: rgba(96,165,250,.32); --frost-glow: rgba(56,189,248,.18);
     --paper-grain: none;
     --canvas-wash: none;
-    --success: #57A773; --success-soft: rgba(87,167,115,.12);
-    --warning: #DFA056; --warning-soft: rgba(223,160,86,.12);
-    --danger: #E05A47; --danger-soft: rgba(224,90,71,.12);
-    --signal-red: #FF5252; --signal-yellow: #FFC107; --signal-green: #2ECC71;
-    --hairline: rgba(255,255,255,.07); --border: rgba(255,255,255,.12); --border-strong: rgba(255,255,255,.22);
-    --shadow-mist: 0 1px 3px rgba(0,0,0,.35); --shadow-soft: 0 4px 14px rgba(0,0,0,.45),0 1px 3px rgba(0,0,0,.25);
-    --shadow-modal: 0 24px 56px rgba(0,0,0,.65),0 4px 12px rgba(0,0,0,.35);
-    --ah-avatar-1: #80A8C4; --ah-avatar-2: #9DB090; --ah-avatar-3: #C98F50;
-    --ah-avatar-4: #BDA07E; --ah-avatar-5: #9292A6; --ah-avatar-6: #D9C07A;
-    --ah-avatar-7: #6FA9A5; --ah-avatar-8: #B5849A;
-    --ah-avatar-1-bg: rgba(128,168,196,.18); --ah-avatar-2-bg: rgba(157,176,144,.18);
-    --ah-avatar-3-bg: rgba(201,143,80,.18);  --ah-avatar-4-bg: rgba(189,160,126,.18);
-    --ah-avatar-5-bg: rgba(146,146,166,.18); --ah-avatar-6-bg: rgba(217,192,122,.18);
-    --ah-avatar-7-bg: rgba(111,169,165,.18); --ah-avatar-8-bg: rgba(181,132,154,.18);
+    --success: #34D399; --success-soft: rgba(52,211,153,.13);
+    --warning: #FBBF24; --warning-soft: rgba(251,191,36,.13);
+    --danger: #FB7185; --danger-soft: rgba(251,113,133,.13);
+    --signal-red: #FB7185; --signal-yellow: #FACC15; --signal-green: #34D399;
+    --hairline: rgba(148,184,232,.10); --border: rgba(148,184,232,.16); --border-strong: rgba(147,197,253,.32);
+    --shadow-mist: 0 1px 3px rgba(2,6,16,.35); --shadow-soft: 0 6px 18px rgba(2,6,16,.45),0 1px 3px rgba(2,6,16,.28);
+    --shadow-modal: 0 24px 56px rgba(2,6,16,.72),0 0 0 1px rgba(96,165,250,.22);
+    --ah-avatar-1: #60A5FA; --ah-avatar-2: #2DD4BF; --ah-avatar-3: #38BDF8;
+    --ah-avatar-4: #818CF8; --ah-avatar-5: #A78BFA; --ah-avatar-6: #22D3EE;
+    --ah-avatar-7: #34D399; --ah-avatar-8: #F472B6;
+    --ah-avatar-1-bg: rgba(96,165,250,.16);  --ah-avatar-2-bg: rgba(45,212,191,.16);
+    --ah-avatar-3-bg: rgba(56,189,248,.16);  --ah-avatar-4-bg: rgba(129,140,248,.16);
+    --ah-avatar-5-bg: rgba(167,139,250,.16); --ah-avatar-6-bg: rgba(34,211,238,.16);
+    --ah-avatar-7-bg: rgba(52,211,153,.16);  --ah-avatar-8-bg: rgba(244,114,182,.16);
   }
 }
 
@@ -204,15 +211,15 @@
 .btn:disabled { opacity: .4; cursor: not-allowed; }
 
 .btn-primary {
-  background: var(--accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff) 0%, var(--accent) 100%);
   color: var(--on-accent);
   border-color: var(--accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-strong);
+  background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
   border-color: var(--accent-strong);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .btn-secondary {
@@ -265,7 +272,7 @@
   gap: 12px;
   transition: border-color var(--dur-base) var(--ease-soft), box-shadow var(--dur-base) var(--ease-soft);
 }
-.ah-kpi:hover { border-color: var(--border); box-shadow: var(--shadow-soft); }
+.ah-kpi:hover { border-color: var(--frost-border); box-shadow: var(--shadow-soft); }
 .ah-kpi__chip {
   flex-shrink: 0;
   width: 40px; height: 40px;
@@ -775,7 +782,7 @@
   padding: 14px 16px;
   transition: box-shadow var(--dur-base) var(--ease-soft), border-color var(--dur-base) var(--ease-soft);
 }
-.ah-card:hover { border-color: var(--border); box-shadow: var(--shadow-soft); }
+.ah-card:hover { border-color: var(--frost-border); box-shadow: var(--shadow-soft); }
 .ah-card.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-mid);
@@ -916,7 +923,7 @@
   transition: box-shadow var(--dur-base) var(--ease-soft), border-color var(--dur-base) var(--ease-soft);
 }
 .ah-session-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--frost-border);
   box-shadow: var(--shadow-soft);
 }
 .ah-session-card__title { font-size: 14px; font-weight: 500; color: var(--ink); }
@@ -963,7 +970,7 @@
   height: 16px;
   margin: 0;
   border: 1.5px solid var(--border-strong);
-  border-radius: 2px;
+  border-radius: 5px;
   background: var(--surface);
   color: var(--on-accent);
   cursor: pointer;
@@ -1036,7 +1043,7 @@
    § 14. Sidebar
    ============================================================ */
 .ah-sidebar {
-  background: var(--sunken);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sunken) 94%, var(--accent) 6%) 0%, var(--sunken) 52%, var(--canvas) 100%);
   border-right: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
@@ -1096,20 +1103,21 @@
   text-align: left;
   padding: 6px 9px;
   border-radius: var(--radius-sm);
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), opacity var(--dur-fast) var(--ease-soft);
+  transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft), box-shadow var(--dur-fast) var(--ease-soft), opacity var(--dur-fast) var(--ease-soft);
   color: var(--ink);
   font-weight: 500;
   margin-bottom: 1px;
 }
 .ah-platform-item:hover { background: var(--hover); color: var(--ink); }
 .ah-platform-item.is-active {
-  background: var(--hover);
+  background: var(--surface);
+  border-color: var(--frost-border);
   color: var(--ink);
   font-weight: 600;
-  box-shadow: none;
+  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
 }
 .ah-platform-item.is-active .ah-platform-item__name { font-weight: 600; }
 .ah-platform-item__name {
@@ -1190,7 +1198,9 @@
 .ah-toolbar {
   /* Same fixed height as .ah-sidebar__header: their bottom hairlines align. */
   height: 40px;
-  background: var(--surface);
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--hairline);
   box-shadow: none;
   padding: 0 16px;
@@ -1264,9 +1274,9 @@
    ============================================================ */
 .ah-modal-overlay {
   position: fixed; inset: 0;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  background: rgba(42, 42, 46, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  background: rgba(15, 28, 52, 0.28);
   display: flex; align-items: center; justify-content: center;
   z-index: 50;
   animation: fadeIn var(--dur-fast) var(--ease-out);
@@ -1547,7 +1557,7 @@ button:active:not(:disabled) {
   color: var(--ink-4);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 5px;
   cursor: pointer;
   opacity: 0.75;
   transition: opacity var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
@@ -1610,7 +1620,7 @@ button:active:not(:disabled) {
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 1.5px 5px;
-  border-radius: 2px;
+  border-radius: 5px;
   background: var(--sunken);
   border: 1px solid var(--hairline);
   color: var(--accent);
@@ -1636,7 +1646,7 @@ button:active:not(:disabled) {
   border-left: 3px solid var(--accent);
   color: var(--ink-3);
   background: var(--sunken);
-  border-radius: 0 2px 2px 0;
+  border-radius: 0 6px 6px 0;
 }
 .ah-msg__content table {
   width: 100%;
@@ -1691,7 +1701,7 @@ button:active:not(:disabled) {
   min-height: 28px;
   padding: 2px 8px 2px 4px;
   margin-left: -4px;
-  border-radius: 2px;
+  border-radius: 6px;
   cursor: pointer;
   list-style: none;
   font-size: 13px;
@@ -1776,7 +1786,7 @@ button:active:not(:disabled) {
   padding: 0 4px 0 8px;
   background: var(--sunken);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 6px;
   transition: border-color var(--dur-fast) var(--ease-soft);
 }
 .ah-vscode-find-input-box:focus-within {
@@ -1832,7 +1842,7 @@ button:active:not(:disabled) {
   color: var(--ink-4);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 4px;
   cursor: pointer;
   user-select: none;
   transition: all var(--dur-fast) var(--ease-soft);
@@ -1873,7 +1883,7 @@ button:active:not(:disabled) {
   color: var(--ink-3);
   background: transparent;
   border: none;
-  border-radius: 2px;
+  border-radius: 4px;
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft);
 }
@@ -1899,16 +1909,16 @@ button:active:not(:disabled) {
 
 /* Search Highlights */
 mark.ah-search-match {
-  background: rgba(234, 179, 8, 0.4);
+  background: rgba(234, 179, 8, 0.35);
   color: inherit;
-  padding: 0.5px 1px;
-  border-radius: 2px;
+  padding: 0.5px 2px;
+  border-radius: 4px;
 }
 mark.ah-search-match--current {
   background: var(--accent) !important;
   color: var(--on-accent, #fff) !important;
   outline: 2px solid var(--accent);
-  border-radius: 2px;
+  border-radius: 4px;
   font-weight: 600;
 }
 

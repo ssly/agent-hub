@@ -5,7 +5,8 @@ import { invoke, Channel } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useAppStore } from '@/stores/app'
 import { useSkillsStore } from '@/stores/skills'
-import { useSessionMonitorStore } from '@/stores/session-monitor'
+import { useSessionsStore } from '@/stores/sessions'
+import { MONITOR_AGENT_PLATFORM, useSessionMonitorStore, type MonitorAgent } from '@/stores/session-monitor'
 import { takePendingLocateSession, type LocateSessionPayload } from '@/lib/api'
 import { useToast } from '@/composables/useToast'
 import { useHoverResetId, useHoverResetBool } from '@/composables/useHoverReset'
@@ -14,10 +15,10 @@ import { Check, Link2 } from 'lucide-vue-next'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import AppToolbar from '@/components/layout/AppToolbar.vue'
 import AppToast from '@/components/layout/AppToast.vue'
+import FrostBackdrop from '@/components/layout/FrostBackdrop.vue'
 import SkillDetailView from '@/components/skills/SkillDetailView.vue'
 import PluginView from '@/components/plugins/PluginView.vue'
 import SessionListView from '@/components/sessions/SessionListView.vue'
-import SessionMonitorView from '@/components/monitor/SessionMonitorView.vue'
 import SwitchView from '@/components/switch/SwitchView.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
@@ -30,20 +31,10 @@ const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTER
 
 const appStore = useAppStore()
 const skillsStore = useSkillsStore()
+const sessionsStore = useSessionsStore()
 const sessionMonitorStore = useSessionMonitorStore()
 const { showToast } = useToast()
 const { t, locale } = useI18n()
-
-// Keep the Monitor view alive after the first visit so re-entry is a cheap
-// v-show toggle (no remount / no re-fetch critical path). First visit still
-// paints a loading shell before any IPC.
-const monitorVisited = ref(appStore.currentTab === 'monitor')
-watch(
-  () => appStore.currentTab,
-  tab => {
-    if (tab === 'monitor') monitorVisited.value = true
-  },
-)
 
 const currentSourceSkill = computed(() => {
   if (!skillsStore.selectedSkillName) return null
@@ -489,11 +480,28 @@ watch(() => appStore.locale, async (newVal) => {
 let trayUnlisten: UnlistenFn | null = null
 let locateUnlisten: UnlistenFn | null = null
 
-function handleLocateSession(payload: LocateSessionPayload) {
+async function handleLocateSession(payload: LocateSessionPayload) {
   if (!payload?.agent || !payload?.sessionId) return
-  if (appStore.currentTab !== 'monitor') {
-    sessionMonitorStore.beginEnter()
-    appStore.switchTab('monitor')
+  if (appStore.currentTab !== 'sessions') {
+    appStore.switchTab('sessions')
+  }
+  sessionMonitorStore.initialize()
+  void sessionMonitorStore.refresh({ background: true })
+  if (sessionsStore.platforms.length === 0) {
+    sessionsStore.isLoading = true
+    try {
+      await sessionsStore.refreshPlatforms(true)
+    } finally {
+      sessionsStore.isLoading = false
+    }
+  }
+  const platformId = MONITOR_AGENT_PLATFORM[payload.agent as MonitorAgent]
+  if (platformId && sessionsStore.platforms.some(p => p.id === platformId)) {
+    if (sessionsStore.selectedPlatformId !== platformId) {
+      await sessionsStore.selectPlatform(platformId)
+    }
+  } else {
+    sessionsStore.selectLive()
   }
   sessionMonitorStore.setPendingLocate(payload as any)
 }
@@ -552,18 +560,16 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full">
     <AppSidebar />
-    <main class="flex-1 flex flex-col overflow-hidden">
-      <AppToolbar />
-      <div class="flex-1 overflow-y-auto">
+    <main class="relative flex-1 flex flex-col overflow-hidden">
+      <FrostBackdrop />
+      <AppToolbar class="relative z-1" />
+      <div class="relative z-1 flex-1 overflow-y-auto">
         <template v-if="appStore.currentTab === 'plugins'">
           <PluginView v-if="appStore.currentView === 'plugins'" />
           <SkillDetailView v-else-if="appStore.currentView === 'detail'" />
         </template>
         <SessionListView v-else-if="appStore.currentTab === 'sessions'" />
         <SwitchView v-else-if="appStore.currentTab === 'accounts'" />
-        <!-- Monitor stays mounted after first visit (v-show) so re-entry is free;
-             first visit still paints a loader shell before any IPC. -->
-        <SessionMonitorView v-if="monitorVisited" v-show="appStore.currentTab === 'monitor'" />
       </div>
     </main>
     <AppToast />

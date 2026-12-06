@@ -202,7 +202,8 @@ fn parse_grok_summary(
     }
 
     let title = value
-        .get("session_summary")
+        .get("generated_title")
+        .or_else(|| value.get("session_summary"))
         .and_then(|v| v.as_str())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -698,5 +699,16 @@ mod tests {
 
         let found = find_grok_session_dir_in(temp.path(), "real-id").expect("dir should be found");
         assert!(found.ends_with("dir-name"));
+    }
+
+    #[test]
+    fn parse_grok_summary_prefers_generated_title() {
+        let value = json!({
+            "info": {"id": "s1", "cwd": "/tmp"},
+            "generated_title": "AI Generated Title",
+            "session_summary": "Fallback Summary"
+        });
+        let summary = parse_grok_summary(&value, "s1", 100).unwrap();
+        assert_eq!(summary.title, "AI Generated Title");
     }
 }

@@ -116,6 +116,7 @@ pub struct DshEvent {
     pub event_type: String,
     pub time: i64,
     pub data: Value,
+    pub surface_op: Option<Value>,
 }
 
 /// Harness home: `$DSH_HOME` when set, else `~/.dsh`.
@@ -132,8 +133,16 @@ pub fn dsh_sessions_root() -> Option<PathBuf> {
     dsh_home().map(|home| home.join("sessions"))
 }
 
-fn dsh_projcache_path() -> Option<PathBuf> {
-    dsh_home().map(|home| home.join("storages").join("session_projcache.json"))
+fn dsh_session_projcache_dir() -> Option<PathBuf> {
+    dsh_home().map(|home| {
+        home.join("storages")
+            .join("session_projcache")
+            .join("sessions")
+    })
+}
+
+fn dsh_session_projcache_path(session_id: &str) -> Option<PathBuf> {
+    dsh_session_projcache_dir().map(|dir| dir.join(format!("{session_id}.json")))
 }
 
 fn dsh_workspace_path() -> Option<PathBuf> {
@@ -273,6 +282,10 @@ pub fn decode_dsh_log(path: &Path) -> Result<DshLog, String> {
                 .get("time")
                 .and_then(|v| v.as_i64())
                 .unwrap_or_default(),
+            surface_op: parsed
+                .get("surfaceOp")
+                .cloned()
+                .or_else(|| parsed.get("data").and_then(|d| d.get("surfaceOp")).cloned()),
             data: parsed.get("data").cloned().unwrap_or(Value::Null),
         });
     }
@@ -316,20 +329,29 @@ fn zstd_decompress_frames(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Load the projcache index once per call (small file, parsed on demand).
-pub fn load_dsh_projcache() -> Value {
-    dsh_projcache_path()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
+/// Load the per-session projcache record (`storages/session_projcache/sessions/<id>.json`).
+fn load_dsh_session_projcache(session_id: &str, fallback_id: &str) -> Option<Value> {
+    for candidate in [session_id, fallback_id] {
+        if candidate.is_empty() {
+            continue;
+        }
+        if let Some(path) = dsh_session_projcache_path(candidate) {
+            if let Ok(text) = fs::read_to_string(path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
 }
 
-fn projcache_session<'a>(cache: &'a Value, session_id: &str) -> Option<&'a Value> {
-    cache.get("tables")?.get("sessions")?.get(session_id)
-}
-
-fn projcache_row<'a>(session: &'a Value, row: &str) -> Option<&'a Value> {
-    session.get("rows")?.get(row)?.get("val")
+fn projcache_row<'a>(session_cache: &'a Value, row: &str) -> Option<&'a Value> {
+    session_cache
+        .get("record")?
+        .get("rows")?
+        .get(row)?
+        .get("val")
 }
 
 fn system_time_to_ms(time: std::time::SystemTime) -> Option<i64> {
@@ -347,7 +369,6 @@ pub fn count_dsh_sessions() -> Result<usize, String> {
 }
 
 pub fn list_dsh_sessions_all() -> Result<Vec<SessionSummary>, String> {
-    let cache = load_dsh_projcache();
     let files = list_dsh_session_files();
     let mut sessions = Vec::with_capacity(files.len());
     for file in files {
@@ -362,19 +383,21 @@ pub fn list_dsh_sessions_all() -> Result<Vec<SessionSummary>, String> {
         } else {
             log.header.id.clone()
         };
-        let pc = projcache_session(&cache, &session_id)
-            .or_else(|| projcache_session(&cache, &file.session_id));
+        let pc = load_dsh_session_projcache(&session_id, &file.session_id);
         let title = pc
+            .as_ref()
             .and_then(|s| projcache_row(s, "title"))
             .and_then(|v| v.as_str())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
+            .or_else(|| last_session_title(&log))
             .unwrap_or_else(|| {
                 first_user_text(&log)
                     .map(|text| truncate_chars(&text, 80))
                     .unwrap_or_else(|| file.session_id.clone())
             });
         let updated_at = pc
+            .as_ref()
             .and_then(|s| projcache_row(s, "sessionListMetadata"))
             .and_then(|v| v.get("lastPromptAt"))
             .and_then(|v| v.as_i64())
@@ -386,11 +409,13 @@ pub fn list_dsh_sessions_all() -> Result<Vec<SessionSummary>, String> {
             })
             .unwrap_or_default();
         let message_count = pc
+            .as_ref()
             .and_then(|s| projcache_row(s, "sessionStats"))
             .and_then(|v| v.get("turns"))
             .and_then(|v| v.as_u64())
             .map(|turns| turns.min(u32::MAX as u64) as u32);
         let tokens_used = pc
+            .as_ref()
             .and_then(|s| projcache_row(s, "tokenUsage"))
             .and_then(|v| v.get("totals"))
             .and_then(|totals| {
@@ -431,14 +456,19 @@ pub fn list_dsh_sessions_all() -> Result<Vec<SessionSummary>, String> {
     Ok(sessions)
 }
 
+fn is_replace_surface_op(surface_op: &Value) -> bool {
+    surface_op.as_str() == Some("replace")
+        || surface_op.get("op").and_then(|v| v.as_str()) == Some("replace")
+}
+
 /// Events folded into transcript messages: user prompts (real user source
 /// only) and assistant replies. Replace-copy events (compaction) and packed
 /// chunk rows never enter the transcript.
 pub fn collect_dsh_messages(log: &DshLog) -> Vec<SessionMessage> {
     let mut messages = Vec::new();
     for event in &log.events {
-        if let Some(surface_op) = event.data.get("surfaceOp") {
-            if surface_op.get("op").and_then(|v| v.as_str()) == Some("replace") {
+        if let Some(ref surface_op) = event.surface_op {
+            if is_replace_surface_op(surface_op) {
                 continue;
             }
         }
@@ -510,7 +540,6 @@ pub fn last_dsh_messages(
 pub fn search_dsh_messages(
     query_lower: &str,
 ) -> Result<Vec<crate::session::models::SessionSearchResult>, String> {
-    let cache = load_dsh_projcache();
     let mut results = Vec::new();
     for file in list_dsh_session_files() {
         let Ok(log) = decode_dsh_log(&file.log_path) else {
@@ -524,12 +553,13 @@ pub fn search_dsh_messages(
         } else {
             log.header.id.clone()
         };
-        let title = projcache_session(&cache, &sid)
-            .or_else(|| projcache_session(&cache, &file.session_id))
+        let title = load_dsh_session_projcache(&sid, &file.session_id)
+            .as_ref()
             .and_then(|s| projcache_row(s, "title"))
             .and_then(|v| v.as_str())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
+            .or_else(|| last_session_title(&log))
             .unwrap_or_else(|| file.session_id.clone());
         let project_path = log
             .header
@@ -611,24 +641,13 @@ fn remove_id_from_workspace_index(session_id: &str) -> Result<(), String> {
 }
 
 fn remove_id_from_projcache(session_id: &str) -> Result<(), String> {
-    let Some(path) = dsh_projcache_path() else {
+    let Some(path) = dsh_session_projcache_path(session_id) else {
         return Ok(());
     };
     if !path.exists() {
         return Ok(());
     }
-    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut doc: Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-    let removed = doc
-        .get_mut("tables")
-        .and_then(|t| t.get_mut("sessions"))
-        .and_then(|s| s.as_object_mut())
-        .map(|map| map.remove(session_id).is_some())
-        .unwrap_or(false);
-    if !removed {
-        return Ok(());
-    }
-    write_json_atomic(&path, &doc)
+    fs::remove_file(&path).map_err(|e| e.to_string())
 }
 
 fn write_json_atomic(path: &Path, doc: &Value) -> Result<(), String> {
@@ -642,6 +661,21 @@ fn write_json_atomic(path: &Path, doc: &Value) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // Extraction helpers
 // ---------------------------------------------------------------------------
+
+fn last_session_title(log: &DshLog) -> Option<String> {
+    log.events.iter().rev().find_map(|event| {
+        if event.event_type != "session/title" {
+            return None;
+        }
+        event
+            .data
+            .get("title")
+            .or_else(|| Some(&event.data))
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
 
 fn first_user_text(log: &DshLog) -> Option<String> {
     log.events
@@ -791,6 +825,7 @@ mod tests {
                     .get("time")
                     .and_then(|v| v.as_i64())
                     .unwrap_or_default(),
+                surface_op: parsed.get("surfaceOp").cloned(),
                 data: parsed.get("data").cloned().unwrap_or(Value::Null),
             });
         }
@@ -811,6 +846,7 @@ mod tests {
             events: vec![DshEvent {
                 event_type: "user/message".into(),
                 time: 1,
+                surface_op: None,
                 data: serde_json::json!({
                     "source": {"kind": "plugin", "plugin": "fs-observation"},
                     "content": [{"type": "text", "text": "internal notice"}]
@@ -824,17 +860,58 @@ mod tests {
     fn replacement_surface_copy_is_skipped_in_transcript() {
         let log = DshLog {
             header: DshHeader::default(),
-            events: vec![DshEvent {
-                event_type: "user/message".into(),
-                time: 1,
-                data: serde_json::json!({
-                    "source": {"kind": "user"},
-                    "content": [{"type": "text", "text": "compacted copy"}],
-                    "surfaceOp": {"op": "replace", "start": 0, "end": 0}
-                }),
-            }],
+            events: vec![
+                DshEvent {
+                    event_type: "user/message".into(),
+                    time: 1,
+                    surface_op: Some(serde_json::json!({"op": "replace", "start": 0, "end": 0})),
+                    data: serde_json::json!({
+                        "source": {"kind": "user"},
+                        "content": [{"type": "text", "text": "compacted copy"}],
+                    }),
+                },
+                DshEvent {
+                    event_type: "user/message".into(),
+                    time: 2,
+                    surface_op: Some(serde_json::json!("replace")),
+                    data: serde_json::json!({
+                        "source": {"kind": "user"},
+                        "content": [{"type": "text", "text": "v4 string replace copy"}],
+                    }),
+                },
+            ],
         };
         assert!(collect_dsh_messages(&log).is_empty());
+    }
+
+    #[test]
+    fn v7_projcache_and_session_title_event_extract_properly() {
+        let cache = serde_json::json!({
+            "version": 7,
+            "record": {
+                "rows": {
+                    "title": {"ver": 1, "seq": 10, "val": "Per-session Cache Title"}
+                }
+            }
+        });
+        assert_eq!(
+            projcache_row(&cache, "title").and_then(|v| v.as_str()),
+            Some("Per-session Cache Title")
+        );
+
+        let log = DshLog {
+            header: DshHeader::default(),
+            events: vec![DshEvent {
+                event_type: "session/title".into(),
+                time: 10,
+                surface_op: None,
+                data: serde_json::json!({"title": "Log Fallback Title"}),
+            }],
+        };
+        assert_eq!(
+            last_session_title(&log).as_deref(),
+            Some("Log Fallback Title")
+        );
     }
 
     #[test]

@@ -259,9 +259,11 @@ fn parse_session_file(path: &Path) -> Result<SessionTranscript, String> {
     let mut tokens_used_total: u64 = 0;
     let mut saw_usage = false;
 
-    // entry id -> (parent id, index into entries)
+    // entry id -> parent id, and entry id -> file order index for every tree entry.
     let mut parents: HashMap<String, Option<String>> = HashMap::new();
-    let mut entry_ids: Vec<String> = Vec::new();
+    let mut entry_index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut last_entry_id: Option<String> = None;
+    let mut entry_count: usize = 0;
     let mut messages_by_index: HashMap<usize, SessionMessage> = HashMap::new();
     let mut pending_thinking = String::new();
 
@@ -280,6 +282,28 @@ fn parse_session_file(path: &Path) -> Result<SessionTranscript, String> {
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+
+        let entry_id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let parent_id = value
+            .get("parentId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let entry_index = if let Some(ref id) = entry_id {
+            let idx = entry_count;
+            entry_count += 1;
+            parents.insert(id.clone(), parent_id);
+            entry_index_by_id.insert(id.clone(), idx);
+            last_entry_id = Some(id.clone());
+            Some(idx)
+        } else {
+            None
+        };
+
         match value.get("type").and_then(|v| v.as_str()) {
             Some("title") => {
                 // The fixed-width slot is the live title source.
@@ -318,23 +342,20 @@ fn parse_session_file(path: &Path) -> Result<SessionTranscript, String> {
                     title = Some(rename);
                 }
             }
-            Some("message") => {
-                let entry_id = value
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .map(|v| v.to_string());
-                let parent_id = value
-                    .get("parentId")
-                    .map(|v| v.as_str().map(|s| s.to_string()));
-                let parent = match parent_id {
-                    Some(parent) => parent,
-                    None => None,
-                };
-                if let Some(entry_id) = &entry_id {
-                    parents.insert(entry_id.clone(), parent.clone());
-                    entry_ids.push(entry_id.clone());
+            Some("model_change") => {
+                if model.is_none() {
+                    model = value
+                        .get("modelId")
+                        .or_else(|| value.get("model"))
+                        .and_then(|v| v.as_str())
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
                 }
-                let index = entry_ids.len().saturating_sub(1);
+            }
+            Some("message") => {
+                let Some(index) = entry_index else {
+                    continue;
+                };
                 let message_value = value.get("message");
                 let Some(message_value) = message_value else {
                     continue;
@@ -391,14 +412,14 @@ fn parse_session_file(path: &Path) -> Result<SessionTranscript, String> {
 
     // Derive the leaf: the last entry in the file. Walk parents to root.
     let mut branch_indices: Vec<usize> = Vec::new();
-    if let Some(leaf) = entry_ids.last() {
+    if let Some(leaf) = last_entry_id.as_ref() {
         let mut current: Option<&String> = Some(leaf);
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
         while let Some(id) = current {
             if !visited.insert(id.clone()) {
                 break; // corrupt cycle guard
             }
-            if let Some(index) = entry_ids.iter().position(|entry| entry == id) {
+            if let Some(&index) = entry_index_by_id.get(id) {
                 branch_indices.push(index);
             }
             current = parents.get(id).and_then(|parent| parent.as_ref());
@@ -780,5 +801,34 @@ mod tests {
         let found = find_session_file_in(temp.path().to_path_buf(), "real-uuid-123")
             .expect("should find by header id");
         assert_eq!(found, path);
+    }
+
+    #[test]
+    fn non_message_tree_entries_preserve_parent_chain() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let entries = vec![
+            message_entry(
+                "msg1",
+                None,
+                json!({"role": "user", "content": "first", "timestamp": 1}),
+            ),
+            json!({
+                "type": "model_change",
+                "id": "mc1",
+                "parentId": "msg1",
+                "modelId": "claude-sonnet-4"
+            }),
+            message_entry(
+                "msg2",
+                Some("mc1"),
+                json!({"role": "assistant", "content": [{"type": "text", "text": "second"}], "timestamp": 2}),
+            ),
+        ];
+        let path = write_session(temp.path(), "-tmp-tree", "20260828_omp-tree.jsonl", &entries);
+        let transcript = parse_session_file(&path).expect("parse ok");
+        assert_eq!(transcript.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(transcript.messages[0].content, "first");
+        assert_eq!(transcript.messages[1].content, "second");
     }
 }

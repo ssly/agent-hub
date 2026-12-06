@@ -1884,51 +1884,51 @@ onBeforeUnmount(() => {
 }
 
 .tray-shell {
-  /* Notion Zen Ink palette (mirrors src/assets/theme.css). Dark values are applied
-     at the bottom of this stylesheet, keyed off the shared data-theme
-     attribute (with a prefers-color-scheme fallback when no explicit choice
-     exists) so the popup always matches the main window. */
-  --tray-canvas: #FFFFFF;
+  /* Glacier Frost / Polar Night palette (mirrors src/assets/theme.css). Dark
+     values are applied at the bottom of this stylesheet, keyed off the shared
+     data-theme attribute (with a prefers-color-scheme fallback when no explicit
+     choice exists) so the popup always matches the main window. */
+  --tray-canvas: #FAFCFF;
   --tray-surface: #FFFFFF;
-  --tray-sunken: #F7F6F3;
-  --tray-hover: #EFEFED;
-  --tray-ink: #191918;
-  --tray-ink-2: #383836;
-  --tray-ink-3: #5C5C58;
-  --tray-ink-4: #8C8C87;
-  --tray-accent: #2C5E8A;
-  --tray-accent-strong: #1D4363;
-  --tray-accent-soft: rgba(44, 94, 138, .08);
-  --tray-accent-mid: rgba(44, 94, 138, .16);
-  --tray-highlight: #C28A3E;
-  --tray-success: #448361;
-  --tray-warning: #C27A2F;
-  --tray-danger: #C44536;
-  --tray-signal-red: #E03E3E;
-  --tray-signal-yellow: #DFAB01;
-  --tray-signal-green: #0F7B6C;
-  --tray-hairline: rgba(55, 53, 47, .09);
-  --tray-border: rgba(55, 53, 47, .14);
+  --tray-sunken: #F2F6FC;
+  --tray-hover: #EAF2FC;
+  --tray-ink: #0F172A;
+  --tray-ink-2: #334155;
+  --tray-ink-3: #64748B;
+  --tray-ink-4: #94A3B8;
+  --tray-accent: #3B82F6;
+  --tray-accent-strong: #2563EB;
+  --tray-accent-soft: rgba(59, 130, 246, .08);
+  --tray-accent-mid: rgba(59, 130, 246, .16);
+  --tray-highlight: #0EA5E9;
+  --tray-success: #10B981;
+  --tray-warning: #D97706;
+  --tray-danger: #E11D48;
+  --tray-signal-red: #F43F5E;
+  --tray-signal-yellow: #EAB308;
+  --tray-signal-green: #10B981;
+  --tray-hairline: rgba(15, 41, 77, .07);
+  --tray-border: rgba(15, 41, 77, .11);
   --tray-on-accent: #FFFFFF;
   --tray-inset: var(--tray-sunken);
   --tray-btn-bg: var(--tray-surface);
   --tray-btn-bg-hover: var(--tray-hover);
   --tray-active-bg: var(--tray-surface);
   --tray-panel-bg: color-mix(in srgb, var(--tray-surface) 97%, transparent);
-  --tray-panel-shadow: 0 2px 6px rgba(15, 15, 15, .08);
-  --tray-active-shadow: 0 1px 4px rgba(15, 15, 15, .06);
-  --tray-success-soft: rgba(68, 131, 97, .10);
-  --tray-warning-soft: rgba(194, 122, 47, .10);
-  --tray-danger-soft: rgba(196, 69, 54, .10);
-  /* Orb Dual Fluid (Left HP / Right MP) - Notion ink-wash palette */
-  --tray-orb-hp-light: #CF7E77;
-  --tray-orb-hp-mid: #C44536;
-  --tray-orb-hp-dark: #7A332D;
-  --tray-orb-hp-text: #8E2F23;
-  --tray-orb-mp-light: #5E8CAE;
-  --tray-orb-mp-mid: #2C5E8A;
-  --tray-orb-mp-dark: #1D4363;
-  --tray-orb-mp-text: #1D4363;
+  --tray-panel-shadow: 0 6px 18px rgba(15, 38, 72, .08);
+  --tray-active-shadow: 0 1px 4px rgba(59, 130, 246, .10);
+  --tray-success-soft: rgba(16, 185, 129, .10);
+  --tray-warning-soft: rgba(217, 119, 6, .10);
+  --tray-danger-soft: rgba(225, 29, 72, .09);
+  /* Orb Dual Fluid (Left HP / Right MP) - Glacier & Coral Frost palette */
+  --tray-orb-hp-light: #FDA4AF;
+  --tray-orb-hp-mid: #E11D48;
+  --tray-orb-hp-dark: #9F1239;
+  --tray-orb-hp-text: #BE123C;
+  --tray-orb-mp-light: #7DD3FC;
+  --tray-orb-mp-mid: #3B82F6;
+  --tray-orb-mp-dark: #1D4ED8;
+  --tray-orb-mp-text: #1D4ED8;
   /* Orb ring track: faint tint of the ring color, stronger in dark mode. */
   --tray-ring-track: color-mix(in srgb, currentColor 14%, transparent);
 
@@ -2751,92 +2751,92 @@ onBeforeUnmount(() => {
    live inside :global() — a trailing .tray-shell outside the parens gets
    dropped by the scoped-CSS compiler, which silently breaks dark mode. */
 :global(html[data-theme="night"] .tray-shell) {
-  --tray-canvas: #191919;
-  --tray-surface: #202020;
-  --tray-sunken: #141414;
-  --tray-hover: #2A2A2A;
-  --tray-ink: #F5F5F4;
-  --tray-ink-2: #D6D3D1;
-  --tray-ink-3: #A8A29E;
-  --tray-ink-4: #78716C;
-  --tray-accent: #5C8EB8;
-  --tray-accent-strong: #7EAED6;
-  --tray-accent-soft: rgba(92, 142, 184, .15);
-  --tray-accent-mid: rgba(92, 142, 184, .28);
-  --tray-highlight: #D9B97C;
-  --tray-success: #6CA686;
-  --tray-warning: #D99554;
-  --tray-danger: #D86358;
-  --tray-signal-red: #FF4D4D;
-  --tray-signal-yellow: #FFD60A;
-  --tray-signal-green: #32D74B;
-  --tray-hairline: rgba(255, 255, 255, .07);
-  --tray-border: rgba(255, 255, 255, .12);
+  --tray-canvas: #0B111E;
+  --tray-surface: #111A2B;
+  --tray-sunken: #0E1625;
+  --tray-hover: #172338;
+  --tray-ink: #F1F5F9;
+  --tray-ink-2: #CBD5E1;
+  --tray-ink-3: #94A3B8;
+  --tray-ink-4: #64748B;
+  --tray-accent: #60A5FA;
+  --tray-accent-strong: #93C5FD;
+  --tray-accent-soft: rgba(96, 165, 250, .14);
+  --tray-accent-mid: rgba(96, 165, 250, .26);
+  --tray-highlight: #38BDF8;
+  --tray-success: #34D399;
+  --tray-warning: #FBBF24;
+  --tray-danger: #FB7185;
+  --tray-signal-red: #FB7185;
+  --tray-signal-yellow: #FACC15;
+  --tray-signal-green: #34D399;
+  --tray-hairline: rgba(148, 184, 232, .10);
+  --tray-border: rgba(148, 184, 232, .16);
   /* Text on accent buttons / inverted chips (pairs with light ink). */
   --tray-on-accent: #FFFFFF;
   --tray-inset: var(--tray-hover);
   --tray-btn-bg: var(--tray-hairline);
   --tray-btn-bg-hover: var(--tray-border);
   --tray-active-bg: var(--tray-hover);
-  --tray-panel-shadow: 0 2px 6px rgba(0, 0, 0, .45);
-  --tray-active-shadow: 0 1px 4px rgba(0, 0, 0, .35);
-  --tray-success-soft: rgba(108, 166, 134, .14);
-  --tray-warning-soft: rgba(217, 149, 84, .14);
-  --tray-danger-soft: rgba(216, 99, 88, .14);
-  /* Orb Dual Fluid (Left HP / Right MP) - Dark ink-wash palette */
-  --tray-orb-hp-light: #E08A84;
-  --tray-orb-hp-mid: #D86358;
-  --tray-orb-hp-dark: #7E3731;
-  --tray-orb-hp-text: #E08A84;
-  --tray-orb-mp-light: #8EB7DB;
-  --tray-orb-mp-mid: #5C8EB8;
-  --tray-orb-mp-dark: #375F7F;
-  --tray-orb-mp-text: #8EB7DB;
+  --tray-panel-shadow: 0 6px 18px rgba(2, 6, 16, .55);
+  --tray-active-shadow: 0 1px 4px rgba(2, 6, 16, .40);
+  --tray-success-soft: rgba(52, 211, 153, .14);
+  --tray-warning-soft: rgba(251, 191, 36, .14);
+  --tray-danger-soft: rgba(251, 113, 133, .14);
+  /* Orb Dual Fluid (Left HP / Right MP) - Polar Night palette */
+  --tray-orb-hp-light: #FDA4AF;
+  --tray-orb-hp-mid: #FB7185;
+  --tray-orb-hp-dark: #9F1239;
+  --tray-orb-hp-text: #FDA4AF;
+  --tray-orb-mp-light: #7DD3FC;
+  --tray-orb-mp-mid: #60A5FA;
+  --tray-orb-mp-dark: #1E40AF;
+  --tray-orb-mp-text: #93C5FD;
   --tray-ring-track: color-mix(in srgb, currentColor 24%, transparent);
 }
 
 @media (prefers-color-scheme: dark) {
   :global(html:not([data-theme]) .tray-shell) {
-    --tray-canvas: #191919;
-    --tray-surface: #202020;
-    --tray-sunken: #141414;
-    --tray-hover: #2A2A2A;
-    --tray-ink: #F5F5F4;
-    --tray-ink-2: #D6D3D1;
-    --tray-ink-3: #A8A29E;
-    --tray-ink-4: #78716C;
-    --tray-accent: #5C8EB8;
-    --tray-accent-strong: #7EAED6;
-    --tray-accent-soft: rgba(92, 142, 184, .15);
-    --tray-accent-mid: rgba(92, 142, 184, .28);
-    --tray-highlight: #D9B97C;
-    --tray-success: #6CA686;
-    --tray-warning: #D99554;
-    --tray-danger: #D86358;
-    --tray-signal-red: #FF4D4D;
-    --tray-signal-yellow: #FFD60A;
-    --tray-signal-green: #32D74B;
-    --tray-hairline: rgba(255, 255, 255, .07);
-    --tray-border: rgba(255, 255, 255, .12);
+    --tray-canvas: #0B111E;
+    --tray-surface: #111A2B;
+    --tray-sunken: #0E1625;
+    --tray-hover: #172338;
+    --tray-ink: #F1F5F9;
+    --tray-ink-2: #CBD5E1;
+    --tray-ink-3: #94A3B8;
+    --tray-ink-4: #64748B;
+    --tray-accent: #60A5FA;
+    --tray-accent-strong: #93C5FD;
+    --tray-accent-soft: rgba(96, 165, 250, .14);
+    --tray-accent-mid: rgba(96, 165, 250, .26);
+    --tray-highlight: #38BDF8;
+    --tray-success: #34D399;
+    --tray-warning: #FBBF24;
+    --tray-danger: #FB7185;
+    --tray-signal-red: #FB7185;
+    --tray-signal-yellow: #FACC15;
+    --tray-signal-green: #34D399;
+    --tray-hairline: rgba(148, 184, 232, .10);
+    --tray-border: rgba(148, 184, 232, .16);
     --tray-on-accent: #FFFFFF;
     --tray-inset: var(--tray-hover);
     --tray-btn-bg: var(--tray-hairline);
     --tray-btn-bg-hover: var(--tray-border);
     --tray-active-bg: var(--tray-hover);
-    --tray-panel-shadow: 0 2px 6px rgba(0, 0, 0, .45);
-    --tray-active-shadow: 0 1px 4px rgba(0, 0, 0, .35);
-    --tray-success-soft: rgba(108, 166, 134, .14);
-    --tray-warning-soft: rgba(217, 149, 84, .14);
-    --tray-danger-soft: rgba(216, 99, 88, .14);
-    /* Orb Dual Fluid (Left HP / Right MP) - Dark ink-wash palette */
-    --tray-orb-hp-light: #E08A84;
-    --tray-orb-hp-mid: #D86358;
-    --tray-orb-hp-dark: #7E3731;
-    --tray-orb-hp-text: #E08A84;
-    --tray-orb-mp-light: #8EB7DB;
-    --tray-orb-mp-mid: #5C8EB8;
-    --tray-orb-mp-dark: #375F7F;
-    --tray-orb-mp-text: #8EB7DB;
+    --tray-panel-shadow: 0 6px 18px rgba(2, 6, 16, .55);
+    --tray-active-shadow: 0 1px 4px rgba(2, 6, 16, .40);
+    --tray-success-soft: rgba(52, 211, 153, .14);
+    --tray-warning-soft: rgba(251, 191, 36, .14);
+    --tray-danger-soft: rgba(251, 113, 133, .14);
+    /* Orb Dual Fluid (Left HP / Right MP) - Polar Night palette */
+    --tray-orb-hp-light: #FDA4AF;
+    --tray-orb-hp-mid: #FB7185;
+    --tray-orb-hp-dark: #9F1239;
+    --tray-orb-hp-text: #FDA4AF;
+    --tray-orb-mp-light: #7DD3FC;
+    --tray-orb-mp-mid: #60A5FA;
+    --tray-orb-mp-dark: #1E40AF;
+    --tray-orb-mp-text: #93C5FD;
     --tray-ring-track: color-mix(in srgb, currentColor 24%, transparent);
   }
 }

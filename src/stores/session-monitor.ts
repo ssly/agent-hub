@@ -76,6 +76,21 @@ export const MONITOR_AGENT_PLATFORM: Partial<Record<MonitorAgent, string>> = {
   opencode: 'opencode',
 }
 
+const PLATFORM_MONITOR_AGENT: Record<string, MonitorAgent> = Object.fromEntries(
+  Object.entries(MONITOR_AGENT_PLATFORM)
+    .filter(([, platformId]) => Boolean(platformId))
+    .map(([agent, platformId]) => [platformId!, agent as MonitorAgent]),
+)
+
+export function platformToMonitorAgent(platformId: string | null | undefined): MonitorAgent | null {
+  if (!platformId) return null
+  return PLATFORM_MONITOR_AGENT[platformId] ?? null
+}
+
+export function isMonitorSessionActiveOrUnread(session: Pick<SessionState, 'status' | 'unread'>): boolean {
+  return session.status === 'running' || session.status === 'waiting' || (session.status === 'ended' && Boolean(session.unread))
+}
+
 export interface SessionState {
   sessionId: string
   turnId: string
@@ -318,21 +333,80 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
       ? hookStatuses.value[activeAgent.value as HookAgent]
       : null,
   )
+  /** All visible agents' monitored sessions, running/waiting/unread first, then newest. */
+  const allSessions = computed<AgentSessionState[]>(() =>
+    visibleAgents.value
+      .flatMap(agent => snapshots.value[agent].sessions.map(session => ({ ...session, agent })))
+      .sort((a, b) => {
+        const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
+        if (rank !== 0) return rank
+        return b.updatedAt - a.updatedAt
+      }),
+  )
   /** Rows for the current tab, both for "all" and single agents: running
    *  sessions first, then newest activity first within each status group. */
   const displaySessions = computed<AgentSessionState[]>(() => {
     const tab = activeAgent.value
-    const sessions = tab === 'all'
-      ? visibleAgents.value.flatMap(agent =>
-        snapshots.value[agent].sessions.map(session => ({ ...session, agent })),
-      )
-      : snapshots.value[tab].sessions.map(session => ({ ...session, agent: tab }))
-    return sessions.sort((a, b) => {
-      const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
-      if (rank !== 0) return rank
-      return b.updatedAt - a.updatedAt
-    })
+    if (tab === 'all') return allSessions.value
+    return snapshots.value[tab].sessions
+      .map(session => ({ ...session, agent: tab }))
+      .sort((a, b) => {
+        const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
+        if (rank !== 0) return rank
+        return b.updatedAt - a.updatedAt
+      })
   })
+  const liveSummary = computed(() => {
+    let running = 0
+    let waiting = 0
+    let unread = 0
+    for (const s of allSessions.value) {
+      if (s.status === 'running') running++
+      if (s.status === 'waiting') waiting++
+      if (s.unread) unread++
+    }
+    return { running, waiting, unread, total: allSessions.value.length }
+  })
+  const overallLatestStatus = computed<'running' | 'waiting' | 'unread' | null>(() => {
+    const top = allSessions.value.find(isMonitorSessionActiveOrUnread)
+    if (!top) return null
+    if (top.status === 'ended' && top.unread) return 'unread'
+    if (top.status === 'waiting') return 'waiting'
+    if (top.status === 'running') return 'running'
+    return null
+  })
+  function isAgentAvailable(agent: MonitorAgent): boolean {
+    return availableAgents.value === null || availableAgents.value.includes(agent)
+  }
+  function getSnapshot(agent: MonitorAgent): MonitorSnapshot {
+    return snapshots.value[agent]
+  }
+  function getPlatformLiveSessions(platformId: string | null | undefined): AgentSessionState[] {
+    const agent = platformToMonitorAgent(platformId)
+    if (!agent) return []
+    return snapshots.value[agent].sessions
+      .filter(isMonitorSessionActiveOrUnread)
+      .map(session => ({ ...session, agent }))
+      .sort((a, b) => {
+        const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
+        if (rank !== 0) return rank
+        return b.updatedAt - a.updatedAt
+      })
+  }
+  function getAgentActiveStatus(agent: MonitorAgent): 'running' | 'waiting' | 'unread' | null {
+    const top = snapshots.value[agent].sessions
+      .filter(isMonitorSessionActiveOrUnread)
+      .sort((a, b) => {
+        const rank = monitorStatusRank(a.status, a.unread) - monitorStatusRank(b.status, b.unread)
+        if (rank !== 0) return rank
+        return b.updatedAt - a.updatedAt
+      })[0]
+    if (!top) return null
+    if (top.status === 'ended' && top.unread) return 'unread'
+    if (top.status === 'waiting') return 'waiting'
+    if (top.status === 'running') return 'running'
+    return null
+  }
   const unreadCountByAgent = computed<Record<MonitorAgent, number>>(() => {
     const counts = {} as Record<MonitorAgent, number>
     for (const agent of MONITOR_AGENTS) {
@@ -487,7 +561,7 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
 
   /**
    * Start data loading. Must be scheduled *after* the loading UI paints
-   * (see SessionMonitorView). Never blocks the caller — all IPC is fire-and-forget.
+   * (see SessionLiveView / SessionListView). Never blocks the caller — all IPC is fire-and-forget.
    */
   function initialize() {
     void ensureListeners()
@@ -678,10 +752,17 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
     activeAgent,
     snapshots,
     snapshot,
+    allSessions,
     displaySessions,
+    liveSummary,
+    overallLatestStatus,
     unreadCountByAgent,
     totalUnread,
     unreadForAgent,
+    isAgentAvailable,
+    getSnapshot,
+    getPlatformLiveSessions,
+    getAgentActiveStatus,
     hookStatuses,
     hookStatus,
     loading,

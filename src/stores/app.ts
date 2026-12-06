@@ -4,19 +4,23 @@ import * as api from '@/lib/api'
 import { usePluginsStore } from './plugins'
 import { useSwitchStore } from './switch'
 import { useSessionsStore } from './sessions'
+import { useSessionMonitorStore } from './session-monitor'
 
-export type TabId = 'plugins' | 'sessions' | 'monitor' | 'accounts'
+export type TabId = 'plugins' | 'sessions' | 'accounts'
 export type ViewId = 'plugins' | 'detail' | 'search'
 export type UpdateStatus = 'idle' | 'checking' | 'available' | 'uptodate' | 'installing' | 'error'
 export type UpdateDownloadSource = 'direct' | 'mirror'
 
-const VALID_TABS: TabId[] = ['plugins', 'sessions', 'monitor', 'accounts']
+const VALID_TABS: TabId[] = ['plugins', 'sessions', 'accounts']
 
 export const useAppStore = defineStore('app', () => {
   const storedTab = localStorage.getItem('ah-tab')
+  const migratedFromMonitor = storedTab === 'monitor'
   const migratedTab = storedTab === 'skills' || storedTab === 'mcp'
     ? 'plugins'
-    : storedTab === 'switch' ? 'accounts' : storedTab
+    : storedTab === 'switch'
+      ? 'accounts'
+      : migratedFromMonitor ? 'sessions' : storedTab
   const currentTab = ref<TabId>(VALID_TABS.includes(migratedTab as TabId) ? migratedTab as TabId : 'plugins')
   const currentView = ref<ViewId>('plugins')
   const sidebarCollapsed = ref(false)
@@ -71,6 +75,12 @@ export const useAppStore = defineStore('app', () => {
       if (switchStore.selectedAgent) await switchStore.loadSelectedAgent()
     } else if (currentTab.value === 'sessions') {
       const sessionsStore = useSessionsStore()
+      const sessionMonitorStore = useSessionMonitorStore()
+      if (migratedFromMonitor) {
+        localStorage.setItem('ah-tab', 'sessions')
+        sessionsStore.selectLive()
+      }
+      sessionMonitorStore.initialize()
       sessionsStore.isLoading = true
       try {
         await sessionsStore.refreshPlatforms()

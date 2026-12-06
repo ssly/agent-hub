@@ -107,6 +107,11 @@ pub fn try_capture_hook_event() -> bool {
         eprintln!("agent-hub {} hook capture skipped: {error}", agent.as_str());
         log_capture_error(agent, &error);
     }
+    // Antigravity requires valid JSON on stdout (hooks.md). Other agents interpret
+    // stdout on PermissionRequest as an auto-allow/deny decision, so they stay silent.
+    if agent == AgentKind::Antigravity {
+        println!("{{}}");
+    }
     true
 }
 
@@ -187,41 +192,22 @@ fn capture_stdin_event(agent: AgentKind) -> Result<(), String> {
         }
     }
 
-    // Grok subagents are independent child sessions (verified against grok
-    // 0.2.x): a child fires its own user_prompt_submit under its own
-    // sessionId but never a stop — without filtering, every Task-tool call
-    // plants a permanently "running" phantom row showing the internal task
-    // prompt. SubagentStart names the child session in subagentId; every
-    // event from an ignored session is dropped.
+    // Grok 1.0+ attaches `subagentType` directly on subagent hook payloads;
+    // drop them immediately without spawning SubagentStart/SubagentStop tracking.
     if agent == AgentKind::Grok {
+        if string_field_any(&input, &["subagentType", "subagent_type"]).is_some() {
+            return Ok(());
+        }
         let raw_name =
             string_field_any(&input, &["hook_event_name", "hookEventName"]).unwrap_or_default();
-        match raw_name.as_str() {
-            "subagent_start" | "SubagentStart" => {
-                if let Some(child_id) = string_field_any(&input, &["subagent_id", "subagentId"]) {
-                    let _ = mark_session_ignored(&child_id);
-                }
-                return Ok(());
-            }
-            "subagent_stop" | "SubagentStop" => return Ok(()),
-            // Grok appends a second Stop with `reason: "shutdown"` when the
-            // session closes. For sessions the hooks saw it only re-marks the
-            // row ended; for sessions whose turns predate the hooks (e.g.
-            // internal grok-build-plan sessions) it is the ONLY event and
-            // would plant a prompt-less noise row. Drop it either way.
-            "stop" | "Stop" if is_grok_session_close(&input) => return Ok(()),
-            _ => {}
-        }
-        if is_session_ignored(&session_id) {
+        if matches!(raw_name.as_str(), "stop" | "Stop") && is_grok_session_close(&input) {
             return Ok(());
         }
     }
 
-    // Codex/Claude/Kimi/ZCode wrap events in snake_case, Grok in camelCase.
-    // Antigravity payloads omit hookEventName — infer from field shape.
-    let raw_event_name = string_field_any(&input, &["hook_event_name", "hookEventName"])
-        .or_else(|| infer_antigravity_event_name(agent, &input));
-    let event_name = raw_event_name.ok_or_else(|| "hook_event_name is missing".to_string())?;
+    // Codex/Claude/Kimi/ZCode wrap events in snake_case, Grok/Antigravity in camelCase.
+    let event_name = string_field_any(&input, &["hook_event_name", "hookEventName"])
+        .ok_or_else(|| "hook_event_name is missing".to_string())?;
     let Some(event_name) = canonical_event_name(&event_name) else {
         return Ok(());
     };
@@ -233,9 +219,9 @@ fn capture_stdin_event(agent: AgentKind) -> Result<(), String> {
             return Ok(());
         }
         "PermissionRequest"
-    } else if event_name == "Stop" && is_cursor_error_stop(agent, &input) {
+    } else if event_name == "Stop" && is_error_stop(agent, &input) {
         "StopFailure"
-    } else if event_name == "Stop" && is_cursor_aborted_stop(agent, &input) {
+    } else if event_name == "Stop" && is_aborted_stop(agent, &input) {
         "Interrupted"
     } else {
         event_name
@@ -245,12 +231,10 @@ fn capture_stdin_event(agent: AgentKind) -> Result<(), String> {
     let mut user_prompt = if wait_lifecycle {
         None
     } else {
-        prompt_field(&input).map(|prompt| {
-            if agent == AgentKind::Grok {
-                unwrap_grok_user_query(&prompt)
-            } else {
-                prompt
-            }
+        prompt_field(&input).map(|prompt| match agent {
+            AgentKind::Grok => unwrap_grok_user_query(&prompt),
+            AgentKind::Antigravity => crate::session::antigravity::unwrap_user_request(&prompt),
+            _ => prompt,
         })
     };
     // Antigravity PreInvocation/Stop never carry the user text; pull the last
@@ -376,16 +360,29 @@ fn canonical_event_name(name: &str) -> Option<&'static str> {
     }
 }
 
-fn is_cursor_error_stop(agent: AgentKind, input: &serde_json::Value) -> bool {
-    agent == AgentKind::Cursor
-        && string_field_any(input, &["status"])
-            .is_some_and(|status| status.eq_ignore_ascii_case("error"))
+fn is_error_stop(agent: AgentKind, input: &serde_json::Value) -> bool {
+    match agent {
+        AgentKind::Cursor => string_field_any(input, &["status"])
+            .is_some_and(|status| status.eq_ignore_ascii_case("error")),
+        AgentKind::Antigravity => {
+            string_field_any(input, &["terminationReason", "termination_reason"])
+                .is_some_and(|reason| reason.eq_ignore_ascii_case("ERROR"))
+                || string_field_any(input, &["error"]).is_some()
+        }
+        _ => false,
+    }
 }
 
-fn is_cursor_aborted_stop(agent: AgentKind, input: &serde_json::Value) -> bool {
-    agent == AgentKind::Cursor
-        && string_field_any(input, &["status"])
-            .is_some_and(|status| status.eq_ignore_ascii_case("aborted"))
+fn is_aborted_stop(agent: AgentKind, input: &serde_json::Value) -> bool {
+    match agent {
+        AgentKind::Cursor => string_field_any(input, &["status"])
+            .is_some_and(|status| status.eq_ignore_ascii_case("aborted")),
+        AgentKind::Antigravity => {
+            string_field_any(input, &["terminationReason", "termination_reason"])
+                .is_some_and(|reason| reason.eq_ignore_ascii_case("USER_CANCELED"))
+        }
+        _ => false,
+    }
 }
 
 fn is_wait_lifecycle_event(name: &str) -> bool {
@@ -462,30 +459,6 @@ fn merge_kiro_env_fields(input: &mut serde_json::Value) {
     }
 }
 
-/// Antigravity stdin payloads have no hookEventName. Infer from documented
-/// field shapes: Stop carries `terminationReason`/`fullyIdle`; PreInvocation
-/// carries `invocationNum`.
-fn infer_antigravity_event_name(agent: AgentKind, input: &serde_json::Value) -> Option<String> {
-    if agent != AgentKind::Antigravity {
-        return None;
-    }
-    if input.get("terminationReason").is_some()
-        || input.get("termination_reason").is_some()
-        || input.get("fullyIdle").is_some()
-        || input.get("fully_idle").is_some()
-    {
-        return Some("Stop".to_string());
-    }
-    if input.get("invocationNum").is_some() || input.get("invocation_num").is_some() {
-        return Some("PreInvocation".to_string());
-    }
-    // Fallback: conversation lifecycle without tool fields → treat as start.
-    if string_field_any(input, &["conversationId", "conversation_id"]).is_some() {
-        return Some("PreInvocation".to_string());
-    }
-    None
-}
-
 fn string_field_any(input: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| string_field(input, key))
 }
@@ -533,18 +506,20 @@ fn unwrap_grok_user_query(prompt: &str) -> String {
     inner.unwrap_or(prompt).to_owned()
 }
 
-/// Grok fires a second Stop carrying `reason: "shutdown"` when the session
-/// closes (the per-turn Stop already ended the row).
+/// Grok fires a second Stop carrying `reason: "shutdown"` or `"channel_closed"`
+/// when the session closes (the per-turn Stop already ended the row).
 fn is_grok_session_close(input: &serde_json::Value) -> bool {
-    string_field_any(input, &["reason"]).as_deref() == Some("shutdown")
+    matches!(
+        string_field_any(input, &["reason"]).as_deref(),
+        Some("shutdown" | "channel_closed")
+    )
 }
 
 /// Extract the user prompt from the hook payload. Codex/Claude/Grok send a
-/// plain string; Kimi Code sends an array of content parts
-/// (`[{type: "text", text: "…"}, …]`). Text is joined and images become a
-/// small marker without reading or copying their potentially large payload.
+/// plain string; Antigravity sends `lastUserInput`; Kimi Code sends an array
+/// of content parts (`[{type: "text", text: "…"}, …]`).
 fn prompt_field(input: &serde_json::Value) -> Option<String> {
-    for key in ["prompt", "promptText"] {
+    for key in ["prompt", "promptText", "lastUserInput", "last_user_input"] {
         let Some(value) = input.get(key) else {
             continue;
         };
@@ -586,6 +561,7 @@ fn prompt_field(input: &serde_json::Value) -> Option<String> {
 fn resolve_turn_id(input: &serde_json::Value, fallback: &str) -> String {
     string_field(input, "turn_id")
         .or_else(|| string_field(input, "prompt_id"))
+        .or_else(|| string_field(input, "promptId"))
         .or_else(|| string_field(input, "generation_id"))
         .unwrap_or_else(|| fallback.to_string())
 }
@@ -914,11 +890,6 @@ fn take_ignored_session(session_id: &str) -> bool {
     true
 }
 
-/// Return whether the session was marked as ignored, without removing it.
-fn is_session_ignored(session_id: &str) -> bool {
-    load_ignored_sessions().iter().any(|id| id == session_id)
-}
-
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1054,6 +1025,9 @@ mod tests {
         assert!(is_grok_session_close(
             &serde_json::json!({"reason": "shutdown"})
         ));
+        assert!(is_grok_session_close(
+            &serde_json::json!({"reason": "channel_closed"})
+        ));
         assert!(!is_grok_session_close(&serde_json::json!({})));
         assert!(!is_grok_session_close(
             &serde_json::json!({"reason": "complete"})
@@ -1166,35 +1140,57 @@ mod tests {
     }
 
     #[test]
-    fn cursor_error_stop_is_failure() {
-        assert!(is_cursor_error_stop(
+    fn error_and_aborted_stop_are_detected_for_cursor_and_antigravity() {
+        assert!(is_error_stop(
             AgentKind::Cursor,
             &serde_json::json!({"status": "error"})
         ));
-        assert!(!is_cursor_error_stop(
+        assert!(!is_error_stop(
             AgentKind::Cursor,
             &serde_json::json!({"status": "completed"})
         ));
-        assert!(!is_cursor_error_stop(
+        assert!(is_error_stop(
+            AgentKind::Antigravity,
+            &serde_json::json!({"terminationReason": "ERROR"})
+        ));
+        assert!(is_error_stop(
+            AgentKind::Antigravity,
+            &serde_json::json!({"error": "upstream timeout"})
+        ));
+        assert!(!is_error_stop(
             AgentKind::Claude,
             &serde_json::json!({"status": "error"})
+        ));
+        assert!(is_aborted_stop(
+            AgentKind::Cursor,
+            &serde_json::json!({"status": "aborted"})
+        ));
+        assert!(is_aborted_stop(
+            AgentKind::Antigravity,
+            &serde_json::json!({"terminationReason": "USER_CANCELED"})
+        ));
+        assert!(!is_aborted_stop(
+            AgentKind::Cursor,
+            &serde_json::json!({"status": "completed"})
+        ));
+        assert!(!is_aborted_stop(
+            AgentKind::Claude,
+            &serde_json::json!({"status": "aborted"})
         ));
     }
 
     #[test]
-    fn cursor_aborted_stop_is_interrupted() {
-        assert!(is_cursor_aborted_stop(
-            AgentKind::Cursor,
-            &serde_json::json!({"status": "aborted"})
-        ));
-        assert!(!is_cursor_aborted_stop(
-            AgentKind::Cursor,
-            &serde_json::json!({"status": "completed"})
-        ));
-        assert!(!is_cursor_aborted_stop(
-            AgentKind::Claude,
-            &serde_json::json!({"status": "aborted"})
-        ));
+    fn antigravity_last_user_input_and_grok_prompt_id_are_extracted() {
+        let agy = serde_json::json!({
+            "hookEventName": "PreInvocation",
+            "lastUserInput": "<USER_REQUEST>\n修一下按钮样式\n</USER_REQUEST>"
+        });
+        assert_eq!(
+            prompt_field(&agy).map(|p| crate::session::antigravity::unwrap_user_request(&p)).as_deref(),
+            Some("修一下按钮样式")
+        );
+        let grok = serde_json::json!({"promptId": "grok-prompt-42"});
+        assert_eq!(resolve_turn_id(&grok, "event-1"), "grok-prompt-42");
     }
 
     #[test]

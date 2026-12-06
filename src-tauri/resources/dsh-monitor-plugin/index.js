@@ -190,7 +190,8 @@ function register(ctx) {
     return decision
   })
 
-  ctx.on('tools/post-execute', async (exec, _result, next) => {
+  // Observe-only tool outcome hook (`tools/result`).
+  ctx.on('tools/result', (exec) => {
     try {
       const agent = exec?.agent
       if (agent && !isSubagent(agent)) {
@@ -202,7 +203,6 @@ function register(ctx) {
         })
       }
     } catch { /* ignore */ }
-    return next()
   })
 
   ctx.on('session/event', (session, event) => {

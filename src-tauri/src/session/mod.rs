@@ -1101,7 +1101,7 @@ fn build_resume_command(platform_id: &str, session_id: &str) -> Result<String, S
         // headless profile), not through a stable CLI resume flag. Point the
         // user at `dsh web` instead of fabricating a broken command.
         "dsh" => Err(
-            "DeepSeek Harness 会话由 dsh 界面管理，没有终端恢复命令。运行 `dsh web` 后在会话列表里点击继续该会话。"
+            "DeepSeek Harness 会话由 dsh 界面管理，没有终端恢复命令。请在 DeepSeek Harness 桌面端或运行 `dsh web` 后的会话列表里继续该会话。"
                 .to_string(),
         ),
         "omp" => Ok(format!("omp -r {}", shell_quote(session_id))),

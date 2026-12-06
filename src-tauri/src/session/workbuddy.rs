@@ -1,8 +1,9 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::paths::join_relative;
@@ -12,13 +13,105 @@ use crate::session::models::{
 
 const PLATFORM_ID: &str = "workbuddy";
 
+const WORKBUDDY_ALIVE_FILTER: &str =
+    "deleted_at IS NULL AND (transport IS NULL OR transport = 'local')";
+
+fn workbuddy_db_path() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
+    Ok(join_relative(home, ".workbuddy/workbuddy.db"))
+}
+
+fn open_workbuddy_db(path: &Path, write: bool) -> Result<Connection, String> {
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
+    let conn = Connection::open_with_flags(path, flags)
+        .map_err(|err| format!("Failed to open WorkBuddy database: {}", err))?;
+    let _ = conn.busy_timeout(Duration::from_millis(1500));
+    Ok(conn)
+}
+
 pub fn count_workbuddy_sessions() -> Result<usize, String> {
+    let db_path = workbuddy_db_path()?;
+    if db_path.exists() {
+        return count_workbuddy_sessions_in_db(&db_path);
+    }
     let sessions = collect_workbuddy_sessions()?;
     Ok(sessions.len())
 }
 
+fn count_workbuddy_sessions_in_db(db_path: &Path) -> Result<usize, String> {
+    if !db_path.exists() {
+        return Ok(0);
+    }
+    let conn = open_workbuddy_db(db_path, false)?;
+    let sql = format!("SELECT COUNT(*) FROM sessions WHERE {}", WORKBUDDY_ALIVE_FILTER);
+    let count: i64 = conn.query_row(&sql, [], |row| row.get(0)).unwrap_or(0);
+    usize::try_from(count).map_err(|err| err.to_string())
+}
+
 pub fn list_workbuddy_sessions_all() -> Result<Vec<SessionSummary>, String> {
+    let db_path = workbuddy_db_path()?;
+    if db_path.exists() {
+        return list_workbuddy_sessions_in_db(&db_path);
+    }
     collect_workbuddy_sessions()
+}
+
+fn list_workbuddy_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, String> {
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = open_workbuddy_db(db_path, false)?;
+    let sql = format!(
+        "SELECT id, cwd, title, custom_title, created_at, updated_at, model \
+         FROM sessions WHERE {} ORDER BY updated_at DESC",
+        WORKBUDDY_ALIVE_FILTER
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let cwd: Option<String> = row.get(1)?;
+            let title: Option<String> = row.get(2)?;
+            let custom_title: Option<String> = row.get(3)?;
+            let created_at: Option<i64> = row.get(4)?;
+            let updated_at: Option<i64> = row.get(5)?;
+            let model: Option<String> = row.get(6)?;
+
+            let display_title = [custom_title, title]
+                .into_iter()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .find(|s| !s.is_empty())
+                .unwrap_or_else(|| id.clone());
+            let started_at = created_at.unwrap_or(0);
+            let updated_at = updated_at.unwrap_or(started_at);
+
+            Ok(SessionSummary {
+                id,
+                title: display_title,
+                project_path: cwd.unwrap_or_default(),
+                model,
+                started_at,
+                updated_at,
+                message_count: None,
+                tokens_used: None,
+                platform_id: PLATFORM_ID.to_string(),
+                source: None,
+            })
+        })
+        .map_err(|err| err.to_string())?;
+
+    let mut sessions = Vec::new();
+    for row in rows {
+        if let Ok(summary) = row {
+            sessions.push(summary);
+        }
+    }
+    Ok(sessions)
 }
 
 pub fn get_workbuddy_messages(
@@ -31,21 +124,45 @@ pub fn get_workbuddy_messages(
 }
 
 pub fn delete_workbuddy_session(session_id: &str) -> Result<(), String> {
-    let path = find_workbuddy_session_file(session_id)?;
-    if path.is_file() {
-        fs::remove_file(&path).map_err(|err| err.to_string())?;
-        // If parent directory is named after the session or is empty, clean it up.
-        if let Some(parent) = path.parent() {
-            if parent.file_name().and_then(|n| n.to_str()) == Some(session_id) {
-                let _ = fs::remove_dir_all(parent);
-            }
+    let mut deleted = false;
+
+    if let Ok(db_path) = workbuddy_db_path() {
+        if db_path.exists() {
+            deleted |= delete_workbuddy_session_in_db(&db_path, session_id).unwrap_or(false);
         }
-        Ok(())
-    } else if path.is_dir() {
-        fs::remove_dir_all(&path).map_err(|err| err.to_string())
-    } else {
-        Err(format!("Session file not found: {}", session_id))
     }
+
+    if let Ok(path) = find_workbuddy_session_file(session_id) {
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|err| err.to_string())?;
+            if let Some(parent) = path.parent() {
+                if parent.file_name().and_then(|n| n.to_str()) == Some(session_id) {
+                    let _ = fs::remove_dir_all(parent);
+                }
+            }
+            deleted = true;
+        } else if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(|err| err.to_string())?;
+            deleted = true;
+        }
+    }
+
+    if deleted {
+        Ok(())
+    } else {
+        Err(format!("Session not found: {}", session_id))
+    }
+}
+
+fn delete_workbuddy_session_in_db(db_path: &Path, session_id: &str) -> Result<bool, String> {
+    let conn = open_workbuddy_db(db_path, true)?;
+    let changed = conn
+        .execute(
+            "UPDATE sessions SET deleted_at = (strftime('%s','now') * 1000) WHERE id = ?1 AND deleted_at IS NULL",
+            [session_id],
+        )
+        .map_err(|err| err.to_string())?;
+    Ok(changed > 0)
 }
 
 /// Streaming scan that keeps only the latest user/assistant message, for the
@@ -86,7 +203,7 @@ pub fn last_workbuddy_messages(
 pub fn search_workbuddy_messages(
     query_lower: &str,
 ) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions = collect_workbuddy_sessions()?;
+    let sessions = list_workbuddy_sessions_all()?;
     let mut results = Vec::new();
     for session in sessions {
         let Ok(path) = find_workbuddy_session_file(&session.id) else {
@@ -393,6 +510,23 @@ fn parse_workbuddy_message_line(
     val: &Value,
     pending_thinking: &mut String,
 ) -> Option<SessionMessage> {
+    let line_type = val.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+
+    // v5.11 standalone reasoning item: `{"type":"reasoning","rawContent":[{"type":"reasoning_text","text":"..."}]}`
+    if line_type == "reasoning" {
+        if let Some(text) = extract_parts_text(val.get("rawContent"))
+            .or_else(|| extract_parts_text(val.get("content")))
+        {
+            push_pending_thinking(pending_thinking, &text);
+        }
+        return None;
+    }
+
+    // Skip non-message metadata entries (session-meta, ai-title, function_call, function_call_output, file-history-snapshot)
+    if !line_type.is_empty() && line_type != "message" && line_type != "user" && line_type != "assistant" {
+        return None;
+    }
+
     let role = val
         .get("role")
         .or_else(|| val.get("type"))
@@ -405,7 +539,7 @@ fn parse_workbuddy_message_line(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
-    // Extract thinking / reasoning if present
+    // Inline reasoning if present
     if let Some(reasoning) = val
         .get("reasoning_content")
         .or_else(|| val.get("thinking"))
@@ -416,14 +550,17 @@ fn parse_workbuddy_message_line(
     }
 
     if role == "user" {
+        pending_thinking.clear();
         let content = extract_content(val)?;
-        let msg = SessionMessage::new("user", content, timestamp);
-        return Some(msg);
+        return Some(SessionMessage::new("user", content, timestamp));
     }
 
     if role == "assistant" {
         let content = extract_content(val).unwrap_or_default();
         let thinking = take_pending_thinking(pending_thinking);
+        if content.trim().is_empty() && thinking.is_none() {
+            return None;
+        }
         let msg = SessionMessage::new("assistant", content, timestamp).with_thinking(thinking);
         return Some(msg);
     }
@@ -431,38 +568,46 @@ fn parse_workbuddy_message_line(
     None
 }
 
+fn extract_parts_text(val: Option<&Value>) -> Option<String> {
+    let parts = val?.as_array()?;
+    let texts: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| p.get("text").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if texts.is_empty() {
+        None
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+
 fn extract_content(val: &Value) -> Option<String> {
     if let Some(text) = val.get("content").and_then(|v| v.as_str()) {
-        return Some(text.to_string());
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(text) = extract_parts_text(val.get("content")) {
+        return Some(text);
     }
     if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
-        return Some(text.to_string());
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
     }
     if let Some(msg) = val.get("message") {
         if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
-            return Some(text.to_string());
-        }
-        if let Some(parts) = msg.get("content").and_then(|v| v.as_array()) {
-            let mut combined = String::new();
-            for part in parts {
-                if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-                    combined.push_str(t);
-                }
-            }
-            if !combined.is_empty() {
-                return Some(combined);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
             }
         }
-    }
-    if let Some(parts) = val.get("content").and_then(|v| v.as_array()) {
-        let mut combined = String::new();
-        for part in parts {
-            if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-                combined.push_str(t);
-            }
-        }
-        if !combined.is_empty() {
-            return Some(combined);
+        if let Some(text) = extract_parts_text(msg.get("content")) {
+            return Some(text);
         }
     }
     None
@@ -472,34 +617,83 @@ fn extract_content(val: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use tempfile::{tempdir, NamedTempFile};
 
     #[test]
-    fn parses_workbuddy_jsonl_messages() {
+    fn workbuddy_db_filters_deleted_and_cloud_rows() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("workbuddy.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                cwd TEXT,
+                title TEXT,
+                custom_title TEXT,
+                created_at INTEGER,
+                updated_at INTEGER,
+                deleted_at INTEGER,
+                model TEXT,
+                transport TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s-local', '/repo', 'Local Task', NULL, 1000, 2000, NULL, 'hy4flash', 'local')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s-custom', '/repo', 'Raw', 'Custom Name', 1000, 3000, NULL, 'fast-model', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s-cloud', '/repo', 'Cloud Deleted', NULL, 1000, 4000, -1, 'fast-model', 'cloud')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(count_workbuddy_sessions_in_db(&db_path).unwrap(), 2);
+        let list = list_workbuddy_sessions_in_db(&db_path).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "s-custom");
+        assert_eq!(list[0].title, "Custom Name");
+        assert_eq!(list[1].id, "s-local");
+
+        assert!(delete_workbuddy_session_in_db(&db_path, "s-local").unwrap());
+        assert_eq!(count_workbuddy_sessions_in_db(&db_path).unwrap(), 1);
+    }
+
+    #[test]
+    fn parses_workbuddy_v5_11_jsonl_messages_and_reasoning() {
         let mut file = NamedTempFile::new().unwrap();
         writeln!(
             file,
-            r#"{{"type":"session","id":"wb-101","cwd":"/workspace/demo","model":"hunyuan-t1","createdAt":1700000000000}}"#
+            r#"{{"type":"session-meta","id":"meta-1","sessionId":"wb-101","timestamp":1700000000000}}"#
         )
         .unwrap();
         writeln!(
             file,
-            r#"{{"role":"user","content":"Hello WorkBuddy","timestamp":1700000001000}}"#
+            r#"{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Hello WorkBuddy"}}],"timestamp":1700000001000}}"#
         )
         .unwrap();
         writeln!(
             file,
-            r#"{{"role":"assistant","reasoning_content":"Thinking steps...","content":"Hello! How can I help you today?","timestamp":1700000005000,"usage":{{"total_tokens":150}}}}"#
+            r#"{{"type":"reasoning","content":[],"rawContent":[{{"type":"reasoning_text","text":"Thinking steps..."}}],"timestamp":1700000002000}}"#
         )
         .unwrap();
-
-        let summary = parse_session_file(file.path()).expect("should parse summary");
-        assert_eq!(summary.id, "wb-101");
-        assert_eq!(summary.title, "Hello WorkBuddy");
-        assert_eq!(summary.project_path, "/workspace/demo");
-        assert_eq!(summary.model.as_deref(), Some("hunyuan-t1"));
-        assert_eq!(summary.message_count, Some(2));
-        assert_eq!(summary.tokens_used, Some(150));
+        writeln!(
+            file,
+            r#"{{"type":"function_call","name":"read_file","arguments":"{{}}"}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Hello! How can I help you today?"}}],"timestamp":1700000005000}}"#
+        )
+        .unwrap();
 
         let msgs = read_workbuddy_messages_from_jsonl(file.path(), 0, 10).expect("read messages");
         assert_eq!(msgs.len(), 2);

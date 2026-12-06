@@ -95,7 +95,7 @@ pub fn opencode_hook_status() -> Result<HookStatus, String> {
         installed,
         config_path: dir.display().to_string(),
         command: EXTENSION_DIR_NAME.to_string(),
-        managed_handler_count: if installed { 1 } else { 0 },
+        managed_handler_count: if marker != "missing" { 1 } else { 0 },
         issue,
     })
 }
@@ -152,7 +152,16 @@ mod tests {
         assert!(EXTENSION_INDEX.contains("eventId"));
         assert!(EXTENSION_INDEX.contains("occurredAt"));
         assert!(EXTENSION_INDEX.contains("sessionId"));
+        assert!(EXTENSION_INDEX.contains("session.inbox.enqueued"));
+        assert!(EXTENSION_INDEX.contains("session.execution.succeeded"));
+        assert!(EXTENSION_INDEX.contains("session.execution.interrupted"));
+        assert!(EXTENSION_INDEX.contains("session.execution.failed"));
+        assert!(!EXTENSION_INDEX.contains("message.updated"));
+        assert!(!EXTENSION_INDEX.contains("message.part.updated"));
         assert!(EXTENSION_INDEX.contains("UserPromptSubmit"));
+        assert!(EXTENSION_INDEX.contains("AssistantResponse"));
+        assert!(EXTENSION_INDEX.contains("Interrupted"));
+        assert!(EXTENSION_INDEX.contains("StopFailure"));
         assert!(EXTENSION_INDEX.contains("Stop"));
         assert!(EXTENSION_INDEX.contains("PermissionRequest"));
         assert!(EXTENSION_INDEX.contains("PermissionResult"));

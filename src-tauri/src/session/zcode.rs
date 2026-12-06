@@ -18,9 +18,11 @@ pub fn count_zcode_sessions() -> Result<usize, String> {
 
     let conn = open_zcode_db_readonly(&db_path)?;
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM tasks WHERE deleted = 0", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM tasks WHERE deleted = 0 AND COALESCE(cli_deleted, 0) = 0",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|err| err.to_string())?;
     usize::try_from(count).map_err(|err| err.to_string())
 }
@@ -81,8 +83,8 @@ fn list_zcode_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, Stri
     let conn = open_zcode_db_readonly(db_path)?;
     let mut stmt = conn
         .prepare(
-            "SELECT task_id, title, workspace_path, model, created_at, updated_at \
-             FROM tasks WHERE deleted = 0 ORDER BY updated_at DESC",
+            "SELECT task_id, title, cli_title, workspace_path, model, created_at, updated_at \
+             FROM tasks WHERE deleted = 0 AND COALESCE(cli_deleted, 0) = 0 ORDER BY updated_at DESC",
         )
         .map_err(|err| err.to_string())?;
 
@@ -90,14 +92,17 @@ fn list_zcode_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, Stri
         .query_map([], |row| {
             let id: String = row.get(0)?;
             let title: Option<String> = row.get(1)?;
-            let project_path: Option<String> = row.get(2)?;
-            let model: Option<String> = row.get(3)?;
-            let created_at: Option<i64> = row.get(4)?;
-            let updated_at: Option<i64> = row.get(5)?;
+            let cli_title: Option<String> = row.get(2)?;
+            let project_path: Option<String> = row.get(3)?;
+            let model: Option<String> = row.get(4)?;
+            let created_at: Option<i64> = row.get(5)?;
+            let updated_at: Option<i64> = row.get(6)?;
 
-            let title = title
+            let title = [cli_title, title]
+                .into_iter()
+                .flatten()
                 .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
+                .find(|t| !t.is_empty())
                 .unwrap_or_else(|| id.clone());
             let project_path = project_path.unwrap_or_default();
             let created_at = created_at.unwrap_or(0);
@@ -133,9 +138,8 @@ fn zcode_display_model(raw: &str) -> String {
 }
 
 /// Message bodies live in a separate database (`~/.zcode/cli/db/db.sqlite`):
-/// `message.data` is a JSON blob whose `role` is user|assistant, and the
-/// visible text is the concatenation of the message's `part` rows whose
-/// `data.type` is "text" (reasoning/tool/step parts are skipped).
+/// `message.data` is a JSON blob whose `role` is user|assistant, and each
+/// `part` row carries `"text"` (visible text) or `"reasoning"` (thinking chain).
 fn read_zcode_messages_from_db(
     db_path: &Path,
     session_id: &str,
@@ -179,13 +183,15 @@ fn read_zcode_messages_from_db(
             _ => continue,
         };
 
-        let content = read_zcode_message_text(&mut part_stmt, &message_id)?;
-        if content.is_empty() {
+        let (content, thinking) = read_zcode_message_parts(&mut part_stmt, &message_id)?;
+        if content.is_empty() && thinking.is_none() {
             continue;
         }
 
         if matched >= offset {
-            messages.push(SessionMessage::new(role, content, time_created));
+            let mut msg = SessionMessage::new(role, content, time_created);
+            msg.thinking = thinking;
+            messages.push(msg);
             if messages.len() >= page_limit {
                 break;
             }
@@ -196,32 +202,43 @@ fn read_zcode_messages_from_db(
     Ok(messages)
 }
 
-fn read_zcode_message_text(
+fn read_zcode_message_parts(
     part_stmt: &mut rusqlite::Statement,
     message_id: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let parts = part_stmt
         .query_map([message_id], |row| row.get::<_, Option<String>>(0))
         .map_err(|err| err.to_string())?;
 
     let mut texts = Vec::new();
+    let mut reasonings = Vec::new();
     for part in parts {
         let data: Value = match part.ok().flatten().and_then(|raw| serde_json::from_str(&raw).ok()) {
             Some(value) => value,
             None => continue,
         };
-        if data.get("type").and_then(|v| v.as_str()) != Some("text") {
+        let Some(part_type) = data.get("type").and_then(|v| v.as_str()) else {
             continue;
-        }
+        };
         let Some(text) = data.get("text").and_then(|v| v.as_str()) else {
             continue;
         };
         let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            texts.push(trimmed.to_string());
+        if trimmed.is_empty() {
+            continue;
+        }
+        match part_type {
+            "text" => texts.push(trimmed.to_string()),
+            "reasoning" => reasonings.push(trimmed.to_string()),
+            _ => {}
         }
     }
-    Ok(texts.join("\n"))
+    let thinking = if reasonings.is_empty() {
+        None
+    } else {
+        Some(reasonings.join("\n\n"))
+    };
+    Ok((texts.join("\n"), thinking))
 }
 
 /// Deleting a ZCode session only flips the `deleted` flag in the task index —
@@ -313,6 +330,7 @@ mod tests {
                 workspace_path TEXT NOT NULL,
                 task_id TEXT NOT NULL,
                 title TEXT NOT NULL DEFAULT '',
+                cli_title TEXT,
                 task_status TEXT,
                 model TEXT,
                 created_at INTEGER NOT NULL,
@@ -320,6 +338,7 @@ mod tests {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
                 deleted INTEGER NOT NULL DEFAULT 0,
+                cli_deleted INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (workspace_key, task_id)
             );",
         )
@@ -497,20 +516,21 @@ mod tests {
         assert_eq!(messages[0].timestamp, 10);
         assert_eq!(messages[1].role, "assistant");
         assert_eq!(messages[1].content, "第一段\n第二段");
+        assert_eq!(messages[1].thinking.as_deref(), Some("思考中"));
     }
 
     #[test]
-    fn read_zcode_messages_skips_messages_without_text() {
+    fn read_zcode_messages_skips_messages_without_text_or_reasoning() {
         let (_dir, db_path) = create_test_messages_db();
-        // An assistant message with only reasoning/tool parts yields nothing.
+        // An assistant message with only tool parts (no text or reasoning) yields nothing.
         insert_message(&db_path, "msg_a1", "sess_1", 10, r#"{"role":"assistant"}"#);
         insert_part(
             &db_path,
-            "part_r1",
+            "part_t1",
             "msg_a1",
             "sess_1",
             10,
-            r#"{"type":"reasoning","text":"..."}"#,
+            r#"{"type":"tool","tool":"Read"}"#,
         );
         insert_message(&db_path, "msg_u1", "sess_1", 20, r#"{"role":"user"}"#);
         insert_part(

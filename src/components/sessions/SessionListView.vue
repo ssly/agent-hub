@@ -8,18 +8,35 @@ import { compactSessionPreview, extractSearchSnippets, type SearchSnippetMatch }
 import * as api from '@/lib/api'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppLoading from '@/components/ui/AppLoading.vue'
-import { Folder, MessagesSquare, PanelRightClose, PanelRightOpen, Play, Search, X } from 'lucide-vue-next'
+import { CheckCheck, Folder, MessagesSquare, PanelRightClose, PanelRightOpen, Play, Search, X } from 'lucide-vue-next'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import AgentIcon from '@/components/agents/AgentIcon.vue'
+import MonitorHookModal from '@/components/monitor/MonitorHookModal.vue'
+import MonitorHookPill from '@/components/monitor/MonitorHookPill.vue'
 import SessionCard from '@/components/sessions/SessionCard.vue'
 import SessionClientIcon from '@/components/sessions/SessionClientIcon.vue'
+import SessionLiveView from '@/components/sessions/SessionLiveView.vue'
 import SessionMessagesModal from '@/components/sessions/SessionMessagesModal.vue'
 import SessionMessagesPanel from '@/components/sessions/SessionMessagesPanel.vue'
 import SessionResumeModal from '@/components/sessions/SessionResumeModal.vue'
 import SessionStatsView from '@/components/sessions/SessionStatsView.vue'
+import {
+  formatExactMonitorTime,
+  formatRelativeMonitorTime,
+  isPluginMonitorAgent,
+  monitorSessionPreviewText,
+} from '@/lib/monitor-helpers'
+import {
+  MONITOR_AGENT_PLATFORM,
+  platformToMonitorAgent,
+  useSessionMonitorStore,
+  type AgentSessionState,
+  type HookAgent,
+} from '@/stores/session-monitor'
 
 const { t, locale } = useI18n()
 const store = useSessionsStore()
+const monitorStore = useSessionMonitorStore()
 const { showToast } = useToast()
 
 const pathFilterModel = computed({
@@ -78,7 +95,7 @@ function togglePane() {
 
 /** Card click: preview in the pane when it is open, modal otherwise. */
 function handleOpen(session: any) {
-  if (isSplit.value) store.openPreview(session)
+  if (isSplit.value && !paneCollapsed.value) store.openPreview(session)
   else store.openMessages(session)
 }
 
@@ -95,11 +112,11 @@ const previewBadgeIcon = computed(() => sessionBadgeIcon(store.previewSession ||
 /** Empty-pane copy. When the list itself is empty the pane only echoes the
  *  list's own message (one quiet line, no illustration, no second paragraph). */
 const paneEmptyTitle = computed(() => {
-  if (store.sessions.length > 0) return t('session.preview_empty')
+  if (store.sessions.length > 0 || pinnedLiveItems.value.length > 0) return t('session.preview_empty')
   return store.directoryFilter ? t('session.path_filter_empty') : t('session.no_sessions')
 })
 const paneEmptyHint = computed(() =>
-  store.sessions.length > 0 ? t('session.preview_empty_hint') : '',
+  (store.sessions.length > 0 || pinnedLiveItems.value.length > 0) ? t('session.preview_empty_hint') : '',
 )
 
 function setupObserver() {
@@ -146,7 +163,150 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+const relativeNow = ref(Date.now())
+let relativeClock: ReturnType<typeof window.setInterval> | null = null
+const locatedSessionId = ref<string | null>(null)
+let locateHighlightTimer: ReturnType<typeof setTimeout> | null = null
+
+const currentMonitorAgent = computed(() => platformToMonitorAgent(store.selectedPlatformId))
+const hasMonitorAgent = computed(() => Boolean(currentMonitorAgent.value && monitorStore.isAgentAvailable(currentMonitorAgent.value)))
+const currentHookStatus = computed(() => currentMonitorAgent.value ? monitorStore.hookStatuses[currentMonitorAgent.value] : null)
+const currentHookOutdated = computed(() => Boolean(currentHookStatus.value && !currentHookStatus.value.installed && currentHookStatus.value.managedHandlerCount > 0))
+
+const platformMonitorNotice = computed<{ kind: 'warning' | 'error'; text: string; outdatedAgent: HookAgent | null } | null>(() => {
+  if (monitorStore.error) return { kind: 'error', text: monitorStore.error, outdatedAgent: null }
+  if (currentHookStatus.value?.issue) {
+    return {
+      kind: 'warning',
+      text: currentHookStatus.value.issue,
+      outdatedAgent: currentHookOutdated.value ? currentMonitorAgent.value : null,
+    }
+  }
+  if (currentHookOutdated.value && currentMonitorAgent.value) {
+    const agent = currentMonitorAgent.value
+    const agentName = t(`session_monitor.agent_${agent}`)
+    return {
+      kind: 'warning',
+      text: t(
+        isPluginMonitorAgent(agent) ? 'session_monitor.plugin_upgrade_hint' : 'session_monitor.hook_upgrade_hint',
+        { agents: agentName },
+      ),
+      outdatedAgent: agent,
+    }
+  }
+  return null
+})
+
+function matchesActivePathFilter(cwd: string | null | undefined, filter: string): boolean {
+  const normalizedCwd = (cwd || '').trim().toLowerCase()
+  if (filter === 'unknown') return !normalizedCwd
+  const normalizedFilter = filter.trim().toLowerCase()
+  return normalizedCwd === normalizedFilter
+    || normalizedCwd.startsWith(normalizedFilter + '/')
+    || normalizedCwd.startsWith(normalizedFilter + '\\')
+}
+
+const pinnedLiveItems = computed(() => {
+  const platformId = store.selectedPlatformId
+  if (!platformId || store.isLiveView || store.isStatsView) return []
+  const liveList = monitorStore.getPlatformLiveSessions(platformId)
+  if (liveList.length === 0) return []
+  const activeFilter = store.directoryFilter || (store.selectedPathFilter !== 'all' ? store.selectedPathFilter : null)
+  const diskById = new Map(store.sessions.map(s => [s.id, s]))
+
+  return liveList
+    .filter(live => !activeFilter || matchesActivePathFilter(live.cwd, activeFilter))
+    .map(live => {
+      const disk = diskById.get(live.sessionId)
+      const mergedSession = disk
+        ? {
+            ...disk,
+            title: disk.title || live.userPrompt || '',
+            project_path: disk.project_path || live.cwd || '',
+            source: disk.source || live.source,
+            updated_at: disk.updated_at || (live.updatedAt ? live.updatedAt / 1000 : undefined),
+          }
+        : {
+            id: live.sessionId,
+            platform_id: platformId,
+            title: live.userPrompt || '',
+            project_path: live.cwd || '',
+            source: live.source,
+            updated_at: live.updatedAt ? live.updatedAt / 1000 : 0,
+            started_at: live.updatedAt ? live.updatedAt / 1000 : 0,
+          }
+      return { live, mergedSession }
+    })
+})
+
+const pinnedLiveIdSet = computed(() => new Set(pinnedLiveItems.value.map(item => item.live.sessionId)))
+const regularSessions = computed(() => store.sessions.filter(s => !pinnedLiveIdSet.value.has(s.id)))
+const hasPinnedUnread = computed(() => pinnedLiveItems.value.some(item => item.live.unread))
+
+function liveCardPreviewText(live: AgentSessionState): string {
+  const agentName = currentMonitorAgent.value ? t(`session_monitor.agent_${currentMonitorAgent.value}`) : platformName(store.selectedPlatformId || undefined)
+  return monitorSessionPreviewText(live, agentName, t)
+}
+
+function handleOpenLiveItem(item: { live: AgentSessionState; mergedSession: any }) {
+  if (item.live.unread) {
+    void monitorStore.markSessionRead(item.live)
+  }
+  if (isSplit.value && !paneCollapsed.value) {
+    store.openPreview(item.mergedSession)
+  } else {
+    store.openMessages(item.mergedSession)
+  }
+}
+
+async function handleMarkPlatformAllRead() {
+  if (!currentMonitorAgent.value) return
+  await monitorStore.markAllRead(currentMonitorAgent.value)
+  showToast(t('session_monitor.all_read_success'), 'success')
+}
+
+function tryLocateInSessions() {
+  const target = monitorStore.pendingLocateSession
+  if (!target || store.isLiveView || store.isStatsView || store.isLoading) return
+  if (MONITOR_AGENT_PLATFORM[target.agent] !== store.selectedPlatformId) return
+
+  const pinned = pinnedLiveItems.value.find(item => item.live.sessionId === target.sessionId)
+  const disk = store.sessions.find(s => s.id === target.sessionId)
+  if (pinned) {
+    handleOpenLiveItem(pinned)
+  } else if (disk) {
+    handleOpen(disk)
+  }
+
+  monitorStore.pendingLocateSession = null
+  locatedSessionId.value = target.sessionId
+  if (locateHighlightTimer) clearTimeout(locateHighlightTimer)
+  locateHighlightTimer = setTimeout(() => {
+    if (locatedSessionId.value === target.sessionId) locatedSessionId.value = null
+  }, 2500)
+
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`[data-session-id="${target.sessionId}"]`) as HTMLElement | null
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
+}
+
+watch(
+  [() => monitorStore.pendingLocateSession, () => store.selectedPlatformId, () => store.isLoading, pinnedLiveItems, () => store.sessions],
+  () => {
+    if (monitorStore.pendingLocateSession) {
+      tryLocateInSessions()
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
+  relativeNow.value = Date.now()
+  relativeClock = window.setInterval(() => {
+    relativeNow.value = Date.now()
+  }, 30_000)
+  monitorStore.initialize()
   setupObserver()
   measurePage()
   if (typeof ResizeObserver !== 'undefined') {
@@ -165,6 +325,8 @@ onUnmounted(() => {
   pageObserver?.disconnect()
   window.removeEventListener('keydown', onKeydown)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  if (relativeClock != null) window.clearInterval(relativeClock)
+  if (locateHighlightTimer) clearTimeout(locateHighlightTimer)
 })
 
 function handleSelect(sessionId: string, event: MouseEvent) {
@@ -372,16 +534,19 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
 
 <template>
   <div ref="pageRoot" class="session-page view-enter" :class="{ 'session-page--split': isSplit }">
-      <AppLoading v-if="store.isLoading" class="py-16">{{ t('session.loading_messages') }}</AppLoading>
+      <!-- "Live": cross-agent real-time activity feed -->
+      <SessionLiveView v-if="store.isLiveView" />
+
+      <!-- "All": aggregate statistics only — no list, no reading pane. -->
+      <SessionStatsView v-else-if="store.isStatsView" />
+
+      <AppLoading v-else-if="store.isLoading" class="py-16">{{ t('session.loading_messages') }}</AppLoading>
 
       <div v-else-if="store.loadError" class="p-6" style="color: var(--danger)">{{ store.loadError }}</div>
 
       <div v-else-if="!store.selectedPlatformId" class="flex flex-col items-center justify-center py-20">
         <p style="color: var(--ink-3)">{{ t('session.select_platform') }}</p>
       </div>
-
-      <!-- "All": aggregate statistics only — no list, no reading pane. -->
-      <SessionStatsView v-else-if="store.isStatsView" />
 
       <template v-else>
         <!-- Filter / Action bar: integrated search and actions -->
@@ -477,6 +642,10 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
                 >
                   {{ t('session.batch_select_all') }}
                 </button>
+                <MonitorHookPill
+                  v-if="store.selectedCount === 0 && hasMonitorAgent && currentMonitorAgent"
+                  :agent="currentMonitorAgent"
+                />
                 <template v-if="store.selectedCount > 0">
                   <button
                     class="btn btn-primary btn-sm"
@@ -625,15 +794,82 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
             'ah-view-content--fluid': !isSplit,
             'ah-view-content--roomy': isSplit && paneCollapsed,
           }">
+          <!-- Monitor status / outdated hook notice (single compact banner when relevant) -->
+          <div
+            v-if="platformMonitorNotice"
+            class="session-monitor-banner ah-notice"
+            :class="platformMonitorNotice.kind === 'error' ? 'ah-notice--error' : 'ah-notice--warning'"
+          >
+            <span>{{ platformMonitorNotice.text }}</span>
+            <button
+              v-if="platformMonitorNotice.outdatedAgent"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              @click="monitorStore.openHookPreview(platformMonitorNotice.outdatedAgent, 'reset')"
+            >
+              {{ t(isPluginMonitorAgent(platformMonitorNotice.outdatedAgent) ? 'session_monitor.reset_plugin' : 'session_monitor.reset_hook') }}
+            </button>
+          </div>
+
+          <!-- Pinned live & unread sessions from Monitor -->
+          <section v-if="pinnedLiveItems.length > 0" class="session-live-strip">
+            <div class="session-live-strip__head">
+              <div class="session-live-strip__title">
+                <span class="session-live-strip__dot" />
+                <span>{{ t('session.live_section_title') }}</span>
+                <span class="session-live-strip__count">{{ pinnedLiveItems.length }}</span>
+              </div>
+              <button
+                v-if="hasPinnedUnread"
+                type="button"
+                class="btn btn-secondary btn-sm"
+                @click="handleMarkPlatformAllRead"
+              >
+                <CheckCheck :size="13" />
+                <span>{{ t('session_monitor.mark_all_read') }}</span>
+              </button>
+            </div>
+            <div class="session-list-grid">
+              <SessionCard
+                v-for="item in pinnedLiveItems"
+                :key="`live-${item.live.sessionId}`"
+                :data-session-id="item.live.sessionId"
+                :class="{ 'session-card--located': locatedSessionId === item.live.sessionId }"
+                :badge="sessionBadge(item.mergedSession)"
+                :badge-agent-id="sessionBadgeAgentId(item.mergedSession)"
+                :badge-icon="sessionBadgeIcon(item.mergedSession)"
+                :status="item.live.status"
+                :unread="item.live.unread"
+                :time="formatRelativeMonitorTime(item.live.updatedAt, relativeNow, t)"
+                :time-tooltip="formatExactMonitorTime(item.live.updatedAt, locale)"
+                :delete-note="t('session.live_dismiss_note')"
+                :title="item.live.userPrompt || item.mergedSession.title || t('session.untitled')"
+                :subtitle="item.live.cwd || item.mergedSession.project_path || t('session.no_project')"
+                :active="isSplit && !paneCollapsed && !store.isStatsView && store.previewSession?.id === item.live.sessionId"
+                :resumable="isPlatformResumable(item.mergedSession.platform_id || store.selectedPlatformId)"
+                @open="handleOpenLiveItem(item)"
+                @read="monitorStore.markSessionRead(item.live)"
+                @resume="store.openResume(item.mergedSession)"
+                @delete="monitorStore.deleteSession(item.live.sessionId, item.live.agent)"
+              >
+                <div class="session-row__line">
+                  <p>{{ liveCardPreviewText(item.live) }}</p>
+                </div>
+              </SessionCard>
+            </div>
+          </section>
+
           <!-- Session Cards -->
-          <div v-if="store.sessions.length === 0" class="py-8 text-center" style="color: var(--ink-3)">
+          <div v-if="regularSessions.length === 0 && pinnedLiveItems.length === 0" class="py-8 text-center" style="color: var(--ink-3)">
             {{ store.directoryFilter ? t('session.path_filter_empty') : t('session.no_sessions') }}
           </div>
 
-          <div class="session-list-grid">
+          <div v-if="regularSessions.length > 0" class="session-list-grid">
             <SessionCard
-              v-for="session in store.sessions"
+              v-for="session in regularSessions"
               :key="session.id"
+              :data-session-id="session.id"
+              :class="{ 'session-card--located': locatedSessionId === session.id }"
               :badge="sessionBadge(session)"
               :badge-agent-id="sessionBadgeAgentId(session)"
               :badge-icon="sessionBadgeIcon(session)"
@@ -764,6 +1000,8 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
           @close="store.resumeModalOpen = false"
         />
       </template>
+
+      <MonitorHookModal />
   </div>
 </template>
 
@@ -835,6 +1073,82 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
   max-width: none;
   margin-left: 0;
   margin-right: 0;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.session-monitor-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.session-live-strip {
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.session-live-strip__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.session-live-strip__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.session-live-strip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--signal-green);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--signal-green) 60%, transparent);
+}
+.session-live-strip__count {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.session-row__line {
+  min-width: 0;
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.session-row__line > p {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:deep(.session-card--located) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25)) !important;
+  animation: session-locate-pulse 2.5s ease-out forwards;
+}
+@keyframes session-locate-pulse {
+  0% { transform: scale(1.015); }
+  20% { transform: scale(1); }
+  70% {
+    outline-color: var(--accent);
+    box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25));
+  }
+  100% {
+    outline-color: transparent;
+    box-shadow: none;
+  }
 }
 /* No room for two panes: one column, and it fills the window (the list is the
    only thing on screen, so capping it would just move the emptiness inward). */

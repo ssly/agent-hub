@@ -16,6 +16,9 @@ const INBOX_DIR = path.join(homedir(), ".agent-hub", "session-monitor", "inbox")
 const sessionTurns = new Map();
 const sessionPrompts = new Map();
 const sessionReplies = new Map();
+const sessionRunning = new Set();
+const sessionSettled = new Set();
+const turnPromptEmitted = new Set();
 
 function emit(hookEventName, fields) {
   try {
@@ -60,6 +63,22 @@ function emit(hookEventName, fields) {
   }
 }
 
+function extractInboxUserPrompt(item) {
+  if (!item || item.type !== "user") return "";
+  const payload = item.payload || item;
+  const text = extractText(payload);
+  if (text) return text;
+  if (Array.isArray(payload?.files) && payload.files.length > 0) {
+    return payload.files
+      .map((f) => {
+        const name = f?.filename || f?.name;
+        return name ? `[文件: ${name}]` : "[文件]";
+      })
+      .join(" ");
+  }
+  return "";
+}
+
 function extractText(item) {
   if (!item) return "";
   if (typeof item === "string") return item.trim();
@@ -71,10 +90,6 @@ function extractText(item) {
   }
   if (item.data) {
     const res = extractText(item.data);
-    if (res) return res;
-  }
-  if (item.info) {
-    const res = extractText(item.info);
     if (res) return res;
   }
   if (Array.isArray(item.parts)) {
@@ -93,64 +108,57 @@ function handleEvent(ev, defaultCwd) {
     if (!ev || typeof ev !== "object") return;
     const type = ev.type;
     const data = ev.data || {};
-    const sessionId = data.sessionID || data.sessionId || ev.sessionID || ev.sessionId;
+    const sid = data.sessionID || data.sessionId || ev.sessionID || ev.sessionId;
+    if (!sid) return;
     const cwd = ev.location?.directory || defaultCwd;
 
-    if (!sessionId && !data.sessionID) return;
-    const sid = sessionId || data.sessionID;
-
     if (type === "session.inbox.enqueued") {
-      const item = data.item;
-      if (item) {
-        const text = extractText(item);
-        if (text) {
-          sessionPrompts.set(sid, text);
-          emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: text });
-        }
+      const prompt = extractInboxUserPrompt(data.item);
+      if (prompt) {
+        sessionRunning.add(sid);
+        sessionSettled.delete(sid);
+        turnPromptEmitted.add(sid);
+        emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: prompt });
       }
     } else if (type === "session.execution.started") {
-      emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: sessionPrompts.get(sid) });
-    } else if (type === "message.updated") {
-      const info = data.info;
-      if (info?.role === "user") {
-        const text = extractText(info);
-        if (text) {
-          sessionPrompts.set(sid, text);
-          emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: text });
-        }
-      } else if (info?.role === "assistant") {
-        const text = extractText(info);
-        if (text) {
-          sessionReplies.set(sid, text);
-        }
+      sessionRunning.add(sid);
+      sessionSettled.delete(sid);
+      if (!turnPromptEmitted.has(sid)) {
+        turnPromptEmitted.add(sid);
+        emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: sessionPrompts.get(sid) });
       }
-    } else if (type === "message.part.updated") {
-      const part = data.part;
-      if (part && (part.type === "text" || part.text)) {
-        const text = extractText(part);
-        if (text) {
-          if (part.role === "user") {
-            sessionPrompts.set(sid, text);
-            emit("UserPromptSubmit", { sessionId: sid, cwd, userPrompt: text });
-          } else {
-            sessionReplies.set(sid, text);
-          }
-        }
-      }
-    } else if (type === "session.text.ended") {
-      if (data.text) {
-        sessionReplies.set(sid, data.text);
+    } else if (type === "session.text.ended" || type === "session.message.content.updated") {
+      const text = extractText(data);
+      if (text) {
+        sessionReplies.set(sid, text);
+        emit("AssistantResponse", { sessionId: sid, cwd, assistantReply: text });
       }
     } else if (type === "permission.asked") {
       emit("PermissionRequest", { sessionId: sid, cwd });
     } else if (type === "permission.replied") {
       emit("PermissionResult", { sessionId: sid, cwd });
     } else if (type === "session.execution.succeeded") {
+      sessionSettled.add(sid);
+      sessionRunning.delete(sid);
+      turnPromptEmitted.delete(sid);
       emit("Stop", { sessionId: sid, cwd, assistantReply: sessionReplies.get(sid) });
-    } else if (type === "session.execution.failed" || type === "session.execution.interrupted" || type === "session.error") {
+    } else if (type === "session.execution.interrupted") {
+      sessionSettled.add(sid);
+      sessionRunning.delete(sid);
+      turnPromptEmitted.delete(sid);
+      emit("Interrupted", { sessionId: sid, cwd, assistantReply: sessionReplies.get(sid) });
+    } else if (type === "session.execution.failed" || type === "session.error") {
+      sessionSettled.add(sid);
+      sessionRunning.delete(sid);
+      turnPromptEmitted.delete(sid);
       emit("StopFailure", { sessionId: sid, cwd });
     } else if (type === "session.idle") {
-      emit("Stop", { sessionId: sid, cwd, assistantReply: sessionReplies.get(sid) });
+      if (!sessionSettled.has(sid)) {
+        sessionSettled.add(sid);
+        sessionRunning.delete(sid);
+        turnPromptEmitted.delete(sid);
+        emit("Stop", { sessionId: sid, cwd, assistantReply: sessionReplies.get(sid) });
+      }
     }
   } catch {
     // Ignore all handler errors
