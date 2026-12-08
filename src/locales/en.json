@@ -631,6 +631,7 @@
     "unread": "Unread",
     "unread_count": "{count} unread",
     "mark_read": "Mark as read",
+    "dismiss_waiting": "Mark as resolved",
     "mark_all_read": "Mark all as read",
     "all_read_success": "All sessions marked as read",
     "relative_minutes": "{count}m",

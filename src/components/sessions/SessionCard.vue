@@ -101,9 +101,14 @@ const statusPillText = computed(() => {
   return t('session_monitor.status_ended')
 })
 
+const canResolve = computed(() => Boolean(props.unread || props.status === 'waiting'))
+
 const statusTooltip = computed(() => {
   if (props.status === 'ended' && props.unread) {
     return `${t('session_monitor.status_unread')} · ${t('session_monitor.mark_read')}`
+  }
+  if (props.status === 'waiting') {
+    return `${t('session_monitor.status_waiting')} · ${t('session_monitor.dismiss_waiting')}`
   }
   return statusLabel.value
 })
@@ -194,9 +199,9 @@ function handleDelete() {
           v-if="status"
           v-tooltip="statusTooltip"
           class="session-status"
-          :class="[statusClass, { 'session-status--clickable': status === 'ended' && unread }]"
+          :class="[statusClass, { 'session-status--clickable': canResolve }]"
           :aria-label="statusLabel"
-          @click.stop="status === 'ended' && unread ? emit('read') : undefined"
+          @click.stop="canResolve ? emit('read') : undefined"
         >
           <span class="session-status__dot" />
           <span class="session-status__text">{{ statusPillText }}</span>
@@ -210,16 +215,16 @@ function handleDelete() {
         <!-- Inline actions revealed on card hover: [note] [time] [mark-read] [resume] [delete].
              Icon-only; labels show via v-tooltip. -->
         <div
-          v-if="resumable || deletable || unread"
+          v-if="resumable || deletable || canResolve"
           class="session-card__actions"
           :class="{ 'session-card__actions--armed': confirmDelete }"
           @click.stop
         >
           <button
-            v-if="unread"
-            v-tooltip="t('session_monitor.mark_read')"
+            v-if="canResolve"
+            v-tooltip="status === 'waiting' ? t('session_monitor.dismiss_waiting') : t('session_monitor.mark_read')"
             class="session-card__icon-btn session-card__mark-read"
-            :aria-label="t('session_monitor.mark_read')"
+            :aria-label="status === 'waiting' ? t('session_monitor.dismiss_waiting') : t('session_monitor.mark_read')"
             @click="emit('read')"
           >
             <Check :size="13" />

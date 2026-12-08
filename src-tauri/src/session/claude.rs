@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -14,6 +14,7 @@ use crate::session::models::{
 
 const PLATFORM_ID: &str = "claude-code";
 const METADATA_HEAD_LINES: usize = 100;
+const METADATA_TAIL_SCAN_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone)]
 struct ClaudeSessionCandidate {
@@ -61,6 +62,87 @@ pub fn delete_claude_session(session_id: &str) -> Result<(), String> {
     delete_claude_session_in_projects_dir(&projects_dir, session_id, &ignored_project_prefixes)
 }
 
+fn extract_xml_tag_inner(text: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim().to_string())
+}
+
+fn strip_xml_tag_block(text: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut current = text.to_string();
+    while let Some(start) = current.find(&open) {
+        if let Some(rel_end) = current[start + open.len()..].find(&close) {
+            let end = start + open.len() + rel_end + close.len();
+            current.replace_range(start..end, "");
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn clean_claude_user_text(raw: &str) -> String {
+    let (body, _) = split_injected_context(raw);
+    let mut text = strip_xml_tag_block(&body, "local-command-caveat");
+    if let Some(cmd_name) = extract_xml_tag_inner(&text, "command-name") {
+        let args = extract_xml_tag_inner(&text, "command-args").unwrap_or_default();
+        let command_line = if args.is_empty() {
+            cmd_name
+        } else {
+            format!("{cmd_name} {args}")
+        };
+        text = strip_xml_tag_block(&text, "command-message");
+        text = strip_xml_tag_block(&text, "command-name");
+        text = strip_xml_tag_block(&text, "command-args");
+        let rest = text.trim();
+        return if rest.is_empty() {
+            command_line
+        } else if command_line.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{command_line}\n{rest}")
+        };
+    }
+    if let Some(stdout) = extract_xml_tag_inner(&text, "local-command-stdout") {
+        if !stdout.is_empty() {
+            return stdout;
+        }
+        text = strip_xml_tag_block(&text, "local-command-stdout");
+    }
+    text.trim().to_string()
+}
+
+fn update_title_from_record(
+    data: &Value,
+    custom_title: &mut Option<String>,
+    ai_title: &mut Option<String>,
+) {
+    let record_type = data.get("type").and_then(|value| value.as_str());
+    if record_type == Some("custom-title") {
+        if let Some(value) = data
+            .get("customTitle")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            *custom_title = Some(value.to_string());
+        }
+    } else if record_type == Some("ai-title") {
+        if let Some(value) = data
+            .get("aiTitle")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            *ai_title = Some(value.to_string());
+        }
+    }
+}
+
 fn extract_session_summary(
     path: &Path,
     project_path: &str,
@@ -72,22 +154,28 @@ fn extract_session_summary(
         .ok_or_else(|| format!("Invalid Claude session filename: {}", path.display()))?
         .to_string();
     let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
+    let file_len = file.metadata().ok().map(|meta| meta.len()).unwrap_or(0);
+    let mut reader = BufReader::new(file);
 
-    let mut title: Option<String> = None;
+    let mut custom_title: Option<String> = None;
+    let mut ai_title: Option<String> = None;
     let mut first_user_message: Option<String> = None;
     let mut model: Option<String> = None;
     let mut started_at: Option<i64> = None;
     let mut project_path_from_record: Option<String> = None;
 
-    for line in reader.lines().take(METADATA_HEAD_LINES) {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let data: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
+    let mut head_count = 0usize;
+    let mut buf = Vec::new();
+    while head_count < METADATA_HEAD_LINES {
+        buf.clear();
+        let read = reader.read_until(b'\n', &mut buf).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        head_count += 1;
+        let line = String::from_utf8_lossy(&buf);
+        let Ok(data) = serde_json::from_str::<Value>(&line) else {
+            continue;
         };
 
         if started_at.is_none() {
@@ -104,15 +192,9 @@ fn extract_session_summary(
                 .filter(|value| !value.is_empty());
         }
 
-        let record_type = data.get("type").and_then(|value| value.as_str());
-        if record_type == Some("custom-title") && title.is_none() {
-            title = data
-                .get("customTitle")
-                .and_then(|value| value.as_str())
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty());
-        }
+        update_title_from_record(&data, &mut custom_title, &mut ai_title);
 
+        let record_type = data.get("type").and_then(|value| value.as_str());
         if record_type == Some("user")
             && first_user_message.is_none()
             && data.get("isMeta").and_then(|value| value.as_bool()) != Some(true)
@@ -122,12 +204,11 @@ fn extract_session_summary(
                 .and_then(|message| message.get("content"))
                 .and_then(extract_text_content)
                 .and_then(|text| {
-                    let (body, _) = split_injected_context(&text);
-                    let trimmed = body.trim();
-                    if trimmed.is_empty() {
+                    let cleaned = clean_claude_user_text(&text);
+                    if cleaned.is_empty() {
                         None
                     } else {
-                        Some(trimmed.to_string())
+                        Some(cleaned)
                     }
                 });
         }
@@ -141,6 +222,32 @@ fn extract_session_summary(
         }
     }
 
+    // Claude Code appends `ai-title` and `custom-title` to the end of the JSONL file.
+    // When a file has more than METADATA_HEAD_LINES lines, scan the tail so the latest
+    // title is never missed on long sessions.
+    if head_count == METADATA_HEAD_LINES {
+        if file_len > METADATA_TAIL_SCAN_BYTES {
+            let start = file_len - METADATA_TAIL_SCAN_BYTES;
+            if reader.seek(SeekFrom::Start(start)).is_ok() {
+                buf.clear();
+                // Discard the partial line landed in the middle so subsequent reads align on '\n'.
+                let _ = reader.read_until(b'\n', &mut buf);
+            }
+        }
+        loop {
+            buf.clear();
+            let read = reader.read_until(b'\n', &mut buf).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let Ok(data) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            update_title_from_record(&data, &mut custom_title, &mut ai_title);
+        }
+    }
+
     let updated_at = known_updated_at.unwrap_or_else(|| {
         fs::metadata(path)
             .ok()
@@ -149,7 +256,8 @@ fn extract_session_summary(
             .unwrap_or(0)
     });
     let started_at = started_at.unwrap_or(updated_at);
-    let title = title
+    let title = custom_title
+        .or(ai_title)
         .or_else(|| {
             first_user_message
                 .clone()
@@ -230,10 +338,22 @@ fn parse_claude_message_line(data: &Value) -> Option<SessionMessage> {
     if data.get("isMeta").and_then(|value| value.as_bool()) == Some(true) {
         return None;
     }
-    let (content, thinking) = data
+    let (mut content, thinking) = data
         .get("message")
         .and_then(|message| message.get("content"))
         .and_then(extract_text_and_thinking)?;
+    if record_type == "user" {
+        let (_, system) = split_injected_context(&content);
+        let cleaned = clean_claude_user_text(&content);
+        if cleaned.is_empty() && system.is_none() && thinking.is_none() {
+            return None;
+        }
+        content = match system {
+            Some(sys) if !cleaned.is_empty() => format!("{cleaned}\n<system-reminder>\n{sys}\n</system-reminder>"),
+            Some(sys) => format!("<system-reminder>\n{sys}\n</system-reminder>"),
+            None => cleaned,
+        };
+    }
     let timestamp = data
         .get("timestamp")
         .and_then(|value| value.as_str())
@@ -852,5 +972,47 @@ mod tests {
         assert_eq!(page[0].content, "q2");
         assert_eq!(page[1].content, "a2");
         assert_eq!(page[1].thinking.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn extract_summary_prefers_latest_custom_then_ai_title_past_head_limit() {
+        let mut lines = Vec::new();
+        lines.push(serde_json::json!({
+            "type": "user",
+            "cwd": "/tmp/claude-proj",
+            "message": {"content": "很长的初始问题"},
+            "timestamp": "2026-08-05T10:00:00Z"
+        }));
+        for i in 0..120 {
+            lines.push(assistant_text("2026-08-05T10:01:00Z", &format!("step {i}")));
+        }
+        lines.push(serde_json::json!({"type": "ai-title", "aiTitle": "旧的 AI 标题"}));
+        lines.push(serde_json::json!({"type": "ai-title", "aiTitle": "最新 AI 标题"}));
+        let (_dir, path) = write_session_jsonl(&lines);
+
+        let summary = extract_session_summary(&path, "/fallback", Some(1234)).expect("summary");
+        assert_eq!(summary.title, "最新 AI 标题");
+        assert_eq!(summary.project_path, "/tmp/claude-proj");
+
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "{}", serde_json::json!({"type": "custom-title", "customTitle": "手动重命名"})).unwrap();
+        let renamed = extract_session_summary(&path, "/fallback", Some(1234)).expect("renamed");
+        assert_eq!(renamed.title, "手动重命名");
+    }
+
+    #[test]
+    fn cleans_slash_command_xml_tags_in_title_and_messages() {
+        let (_dir, path) = write_session_jsonl(&[
+            user_text(
+                "2026-08-05T10:00:00Z",
+                "<command-message>retro</command-message>\n<command-name>/retro</command-name>\n<command-args>weekly</command-args>",
+            ),
+            assistant_text("2026-08-05T10:00:05Z", "ok"),
+        ]);
+        let summary = extract_session_summary(&path, "/proj", Some(1234)).expect("summary");
+        assert_eq!(summary.title, "/retro weekly");
+        let page = read_claude_messages_from_file(&path, 0, 10).expect("page");
+        assert_eq!(page[0].content, "/retro weekly");
     }
 }

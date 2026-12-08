@@ -330,8 +330,10 @@ fn capture_stdin_event(agent: AgentKind) -> Result<(), String> {
 /// StopFailure remains a distinct red state.
 fn canonical_event_name(name: &str) -> Option<&'static str> {
     match name {
-        "UserPromptSubmit" | "user_prompt_submit" | "userPromptSubmit" | "PreInvocation"
-        | "pre_invocation" => Some("UserPromptSubmit"),
+        "UserPromptSubmit" | "user_prompt_submit" | "userPromptSubmit" | "PromptSubmit"
+        | "prompt_submit" | "promptSubmit" | "PreInvocation" | "pre_invocation" => {
+            Some("UserPromptSubmit")
+        }
         "beforeSubmitPrompt" => Some("UserPromptSubmit"),
         "afterAgentResponse" | "assistantResponse" | "AssistantResponse" => {
             Some("AssistantResponse")
@@ -1113,6 +1115,15 @@ mod tests {
         // the row without looking like a completed reply.
         assert_eq!(canonical_event_name("Interrupt"), Some("Interrupted"));
         assert_eq!(canonical_event_name("interrupt"), Some("Interrupted"));
+        assert_eq!(
+            canonical_event_name("PromptSubmit"),
+            Some("UserPromptSubmit")
+        );
+        assert_eq!(
+            canonical_event_name("prompt_submit"),
+            Some("UserPromptSubmit")
+        );
+        assert_eq!(canonical_event_name("AgentStop"), Some("Stop"));
         assert_eq!(canonical_event_name("StopFailure"), Some("StopFailure"));
         assert_eq!(canonical_event_name("stop_failure"), Some("StopFailure"));
         assert_eq!(canonical_event_name("SessionStart"), None);
@@ -1315,6 +1326,15 @@ mod tests {
         );
 
         // StopFailure is the red-light failure status (same as Claude Code).
+        assert_eq!(
+            canonical_event_name("PromptSubmit"),
+            Some("UserPromptSubmit")
+        );
+        assert_eq!(
+            canonical_event_name("prompt_submit"),
+            Some("UserPromptSubmit")
+        );
+        assert_eq!(canonical_event_name("AgentStop"), Some("Stop"));
         assert_eq!(canonical_event_name("StopFailure"), Some("StopFailure"));
         // SubagentStart/SubagentStop are not registered and would be ignored.
         assert_eq!(canonical_event_name("SubagentStart"), None);

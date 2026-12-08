@@ -11,6 +11,9 @@ use uuid::Uuid;
 const MAX_SESSIONS: usize = 100;
 /// Sessions older than this are pruned on every snapshot query.
 const SESSION_TTL_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Running/Waiting sessions with no hook event for this long auto-settle to Ended
+/// so aborted/crashed CLI sessions never stay pinned forever.
+const STALE_ACTIVE_MILLIS: i64 = 6 * 60 * 60 * 1000;
 
 struct AgentSlot {
     snapshot: Mutex<MonitorSnapshot>,
@@ -113,17 +116,22 @@ impl<R: Runtime> SessionMonitorService<R> {
         Ok(())
     }
 
-    /// Drop sessions older than SESSION_TTL_MILLIS. Called on every snapshot
-    /// query so stale rows age out without a background timer.
+    /// Drop sessions older than SESSION_TTL_MILLIS and settle abandoned active
+    /// sessions older than STALE_ACTIVE_MILLIS. Called on every snapshot query
+    /// so stale rows age out without a background timer.
     fn prune_expired(&self, agent: AgentKind) {
-        let cutoff = now_millis() - SESSION_TTL_MILLIS;
+        let now = now_millis();
+        let cutoff = now - SESSION_TTL_MILLIS;
+        let stale_cutoff = now - STALE_ACTIVE_MILLIS;
         let Some(slot) = self.slots.get(&agent) else {
             return;
         };
         let Ok(mut current) = slot.snapshot.lock() else {
             return;
         };
-        if !prune_sessions_older_than(&mut current, cutoff) {
+        let mut changed = prune_sessions_older_than(&mut current, cutoff);
+        changed |= settle_stale_active_sessions(&mut current, stale_cutoff);
+        if !changed {
             return;
         }
         current.revision = current.revision.saturating_add(1);
@@ -348,8 +356,8 @@ fn remove_session_from(snapshot: &mut MonitorSnapshot, session_id: &str) -> bool
     snapshot.sessions.len() != before
 }
 
-/// Compare-and-set the unread marker against the version that was visible to
-/// the caller. Returns true only when a row was actually acknowledged.
+/// Compare-and-set unread acknowledgement (or resolve a stuck Waiting row)
+/// against the version visible to the caller. Returns true only when changed.
 fn mark_session_read_in(
     snapshot: &mut MonitorSnapshot,
     session_id: &str,
@@ -362,11 +370,19 @@ fn mark_session_read_in(
     else {
         return false;
     };
-    if !session.unread || session.updated_at != observed_updated_at {
+    if session.updated_at != observed_updated_at {
         return false;
     }
-    session.unread = false;
-    true
+    if session.unread {
+        session.unread = false;
+        return true;
+    }
+    if session.status == RuntimeStatus::Waiting {
+        session.status = RuntimeStatus::Ended;
+        session.unread = false;
+        return true;
+    }
+    false
 }
 
 /// Drop sessions last updated before `cutoff`. Returns true when anything was pruned.
@@ -376,6 +392,23 @@ fn prune_sessions_older_than(snapshot: &mut MonitorSnapshot, cutoff: i64) -> boo
         .sessions
         .retain(|session| session.updated_at >= cutoff);
     snapshot.sessions.len() != before
+}
+
+/// Settle active (`Running` / `Waiting`) sessions with no activity since
+/// `stale_cutoff` to `Ended` (`unread = false`) so crashed/aborted sessions do
+/// not stay pinned permanently. Completed `Ended` rows keep their `unread` flag.
+fn settle_stale_active_sessions(snapshot: &mut MonitorSnapshot, stale_cutoff: i64) -> bool {
+    let mut changed = false;
+    for session in &mut snapshot.sessions {
+        if matches!(session.status, RuntimeStatus::Running | RuntimeStatus::Waiting)
+            && session.updated_at < stale_cutoff
+        {
+            session.status = RuntimeStatus::Ended;
+            session.unread = false;
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn now_millis() -> i64 {
@@ -407,6 +440,8 @@ fn load_snapshot(path: &Path) -> MonitorSnapshot {
             session.unread = false;
         }
     }
+    let stale_cutoff = now_millis() - STALE_ACTIVE_MILLIS;
+    settle_stale_active_sessions(&mut snapshot, stale_cutoff);
     snapshot
 }
 
@@ -824,7 +859,94 @@ mod tests {
         assert!(!loaded.sessions[0].unread);
         assert!(!loaded.sessions[1].unread);
         assert!(loaded.sessions[2].unread);
+        assert_eq!(loaded.sessions[0].status, RuntimeStatus::Ended);
+        assert_eq!(loaded.sessions[1].status, RuntimeStatus::Ended);
+        assert_eq!(loaded.sessions[2].status, RuntimeStatus::Ended);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn stale_running_and_waiting_sessions_settle_to_ended() {
+        let now = 10_000_000_000_i64;
+        let stale_cutoff = now - STALE_ACTIVE_MILLIS;
+        let mut snapshot = MonitorSnapshot {
+            revision: 0,
+            sessions: vec![
+                SessionState {
+                    session_id: "stale-running".to_string(),
+                    turn_id: "t1".to_string(),
+                    source: SessionSource::Terminal,
+                    status: RuntimeStatus::Running,
+                    cwd: None,
+                    user_prompt: None,
+                    assistant_reply: None,
+                    updated_at: stale_cutoff - 1,
+                    unread: false,
+                },
+                SessionState {
+                    session_id: "stale-waiting".to_string(),
+                    turn_id: "t2".to_string(),
+                    source: SessionSource::Terminal,
+                    status: RuntimeStatus::Waiting,
+                    cwd: None,
+                    user_prompt: None,
+                    assistant_reply: None,
+                    updated_at: stale_cutoff - 10,
+                    unread: false,
+                },
+                SessionState {
+                    session_id: "fresh-running".to_string(),
+                    turn_id: "t3".to_string(),
+                    source: SessionSource::Terminal,
+                    status: RuntimeStatus::Running,
+                    cwd: None,
+                    user_prompt: None,
+                    assistant_reply: None,
+                    updated_at: stale_cutoff + 1,
+                    unread: false,
+                },
+                SessionState {
+                    session_id: "old-unread".to_string(),
+                    turn_id: "t4".to_string(),
+                    source: SessionSource::Terminal,
+                    status: RuntimeStatus::Ended,
+                    cwd: None,
+                    user_prompt: None,
+                    assistant_reply: Some("done".to_string()),
+                    updated_at: stale_cutoff - 500,
+                    unread: true,
+                },
+            ],
+        };
+
+        assert!(settle_stale_active_sessions(&mut snapshot, stale_cutoff));
+        assert_eq!(snapshot.sessions[0].status, RuntimeStatus::Ended);
+        assert!(!snapshot.sessions[0].unread);
+        assert_eq!(snapshot.sessions[1].status, RuntimeStatus::Ended);
+        assert!(!snapshot.sessions[1].unread);
+        assert_eq!(snapshot.sessions[2].status, RuntimeStatus::Running);
+        assert_eq!(snapshot.sessions[3].status, RuntimeStatus::Ended);
+        assert!(snapshot.sessions[3].unread);
+        assert!(!settle_stale_active_sessions(&mut snapshot, stale_cutoff));
+    }
+
+    #[test]
+    fn marking_waiting_session_read_resolves_it_to_ended() {
+        let mut snapshot = MonitorSnapshot::default();
+        let mut prompt = event("UserPromptSubmit", Some("q"), None);
+        prompt.occurred_at = 100;
+        apply_event(&mut snapshot, prompt);
+        let mut req = event("PermissionRequest", None, None);
+        req.occurred_at = 101;
+        apply_event(&mut snapshot, req);
+        assert_eq!(snapshot.sessions[0].status, RuntimeStatus::Waiting);
+
+        assert!(!mark_session_read_in(&mut snapshot, "session-1", 100));
+        assert_eq!(snapshot.sessions[0].status, RuntimeStatus::Waiting);
+
+        assert!(mark_session_read_in(&mut snapshot, "session-1", 101));
+        assert_eq!(snapshot.sessions[0].status, RuntimeStatus::Ended);
+        assert!(!snapshot.sessions[0].unread);
     }
 }

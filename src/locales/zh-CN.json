@@ -631,6 +631,7 @@
     "unread": "未读",
     "unread_count": "{count} 条未读",
     "mark_read": "标为已读",
+    "dismiss_waiting": "标记已处理",
     "mark_all_read": "全部已读",
     "all_read_success": "已将全部会话标为已读",
     "relative_minutes": "{count}分",

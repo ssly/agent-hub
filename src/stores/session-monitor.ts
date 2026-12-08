@@ -670,7 +670,7 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
   }
 
   async function markSessionRead(session: AgentSessionState) {
-    if (!session.unread) return
+    if (!session.unread && session.status !== 'waiting') return
     const observedUpdatedAt = session.updatedAt
     try {
       await api.markSessionMonitorSessionRead(session.agent, session.sessionId, observedUpdatedAt)
@@ -679,12 +679,12 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
       // never clearing a newer version that arrived during the IPC roundtrip.
       const current = snapshots.value[session.agent]
       const latest = current.sessions.find(item => item.sessionId === session.sessionId)
-      if (!latest?.unread || latest.updatedAt !== observedUpdatedAt) return
+      if ((!latest?.unread && latest?.status !== 'waiting') || latest.updatedAt !== observedUpdatedAt) return
       snapshots.value[session.agent] = {
         ...current,
         sessions: current.sessions.map(item =>
           item.sessionId === session.sessionId && item.updatedAt === observedUpdatedAt
-            ? { ...item, unread: false }
+            ? { ...item, unread: false, status: item.status === 'waiting' ? 'ended' : item.status }
             : item,
         ),
       }
