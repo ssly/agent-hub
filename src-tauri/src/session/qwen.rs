@@ -23,9 +23,7 @@ pub fn get_qwen_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let root = qwen_projects_dir()?;
-    let file = find_qwen_session_file_in(&root, session_id)?;
-    read_qwen_messages_from_jsonl(&file, offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn delete_qwen_session(session_id: &str) -> Result<(), String> {
@@ -65,33 +63,6 @@ pub fn last_qwen_messages(
     }
 
     Ok((last_user, last_assistant))
-}
-
-pub fn search_qwen_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let root = qwen_projects_dir()?;
-    let sessions = collect_qwen_sessions()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(file) = find_qwen_session_file_in(&root, &session.id) else {
-            continue;
-        };
-        if let Ok(messages) = read_qwen_messages_from_jsonl(&file, 0, 999999) {
-            for msg in messages {
-                if msg.matches_query(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
-            }
-        }
-    }
-    Ok(results)
 }
 
 /// Qwen Code stores sessions as single JSONL files under
@@ -253,40 +224,26 @@ fn delete_qwen_session_in_dir(root: &Path, session_id: &str) -> Result<(), Strin
         .map_err(|err| format!("Failed to delete Qwen session {}: {}", file.display(), err))
 }
 
+#[cfg(test)]
 fn read_qwen_messages_from_jsonl(
     path: &Path,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
+    super::jsonl::page(offset, limit, |emit| visit_file(path, emit))
+}
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(message) = parse_qwen_chat_record(&value) else {
-            continue;
-        };
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let root = qwen_projects_dir()?;
+    let file = find_qwen_session_file_in(&root, session_id)?;
+    visit_file(&file, emit)
+}
 
-        if matched >= offset {
-            messages.push(message);
-            if messages.len() >= page_limit {
-                break;
-            }
-        }
-        matched += 1;
-    }
-
-    Ok(messages)
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    super::jsonl::visit(path, parse_qwen_chat_record, emit)
 }
 
 /// A ChatRecord maps to a chat message only for `type == "user"` or

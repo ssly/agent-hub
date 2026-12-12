@@ -31,31 +31,38 @@ export const useClaudePluginsStore = defineStore('claude-plugins', () => {
     )
   }
 
+  let generation = 0
   async function loadPlugins(workspaceDir = workspaceDirectory.value) {
     workspaceDirectory.value = workspaceDir
+    const request = ++generation
     loading.value = true
     error.value = ''
     try {
-      plugins.value = sorted(await api.listClaudePlugins(workspaceDirectory.value))
+      const rows = sorted(await api.listClaudePlugins(workspaceDirectory.value))
+      if (request === generation) plugins.value = rows
     } catch (e: any) {
+      if (request !== generation) return
       error.value = String(e?.message || e)
       plugins.value = []
     } finally {
-      loading.value = false
+      if (request === generation) loading.value = false
     }
   }
 
   async function setPluginEnabled(plugin: ClaudeCodePlugin, enabled: boolean) {
+    const request = generation
     const next = new Set(togglingIds.value)
     next.add(plugin.id)
     togglingIds.value = next
     try {
       await api.setClaudePluginEnabled(plugin.id, plugin.scope, enabled)
+      if (request !== generation) return
       plugins.value = sorted(plugins.value.map(item =>
-        item.id === plugin.id ? { ...item, enabled } : item
+        item.id === plugin.id && item.scope === plugin.scope ? { ...item, enabled } : item
       ))
       try {
-        plugins.value = sorted(await api.listClaudePlugins(workspaceDirectory.value))
+        const rows = sorted(await api.listClaudePlugins(workspaceDirectory.value))
+        if (request === generation) plugins.value = rows
       } catch {
         // The official toggle succeeded. Keep the confirmed local state if a
         // follow-up refresh fails instead of reporting the whole action failed.
@@ -68,6 +75,7 @@ export const useClaudePluginsStore = defineStore('claude-plugins', () => {
   }
 
   function clear() {
+    generation++
     plugins.value = []
     workspaceDirectory.value = ''
     error.value = ''

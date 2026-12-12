@@ -130,7 +130,7 @@ function applyHighlights() {
           return NodeFilter.FILTER_SKIP
         }
         const parent = node.parentElement
-        if (!parent) return NodeFilter.FILTER_SKIP
+        if (!parent?.closest('[data-field]')) return NodeFilter.FILTER_SKIP
         if (parent.closest('.ah-vscode-find-widget, .ah-msg__copy-btn, .ah-msg__hint, .ah-msg__thinking-icon')) {
           return NodeFilter.FILTER_REJECT
         }
@@ -192,18 +192,30 @@ function applyHighlights() {
 
   totalMatches.value = matchElements.length
   if (totalMatches.value > 0) {
-    currentMatchIndex.value = 0
+    if (props.targetOrdinal != null && q === props.searchQuery && !useRegex.value && !matchWholeWord.value && !matchCase.value) {
+      const target = String(props.targetOrdinal)
+      const index = matchElements.findIndex(el =>
+        el.closest<HTMLElement>('[data-ordinal]')?.dataset.ordinal === target &&
+        el.closest<HTMLElement>('[data-field]')?.dataset.field === props.targetField,
+      )
+      // Markdown can hide the matched text, e.g. a link URL. Keep that
+      // message in view instead of jumping to an unrelated occurrence.
+      if (index < 0) return
+      currentMatchIndex.value = index
+    }
     updateActiveMatch()
   }
 }
 
-function findNext() {
+async function findNext() {
+  if (hasMore.value && currentMatchIndex.value + 1 >= totalMatches.value) await loadAllRemainingMessages()
   if (totalMatches.value === 0) return
   currentMatchIndex.value = (currentMatchIndex.value + 1) % totalMatches.value
   updateActiveMatch()
 }
 
-function findPrev() {
+async function findPrev() {
+  if (hasMore.value && !currentMatchIndex.value) await loadAllRemainingMessages()
   if (totalMatches.value === 0) return
   currentMatchIndex.value = (currentMatchIndex.value - 1 + totalMatches.value) % totalMatches.value
   updateActiveMatch()
@@ -237,12 +249,7 @@ function handleKeyDown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
     e.preventDefault()
     e.stopPropagation()
-    if (!searchVisible.value) {
-      openSearch()
-    } else {
-      searchInputRef.value?.focus()
-      searchInputRef.value?.select()
-    }
+    openSearch()
     return
   }
 
@@ -281,7 +288,8 @@ function handleKeyDown(e: KeyboardEvent) {
 }
 
 watch([searchQuery, matchCase, matchWholeWord, useRegex], () => {
-  if (searchVisible.value && searchQuery.value && hasMore.value) {
+  if (searchVisible.value && searchQuery.value && hasMore.value &&
+      (searchQuery.value !== props.searchQuery || matchCase.value || matchWholeWord.value || useRegex.value)) {
     loadAllRemainingMessages()
   }
   nextTick(() => {
@@ -326,6 +334,8 @@ type SessionMsg = {
 }
 
 type DisplayMsg = {
+  start: number
+  end: number
   role: string
   startedAt?: number | string | null
   timestamp?: number | string | null
@@ -368,10 +378,11 @@ function joinParts(left: string, right: string | null | undefined): string {
 // messages stay split — a new prompt after an interrupt is a new bubble.
 function groupSessionMessages(list: SessionMsg[]): DisplayMsg[] {
   const groups: DisplayMsg[] = []
-  for (const raw of list) {
+  for (const [index, raw] of list.entries()) {
     const msg = normalizeSessionMsg(raw)
     const last = groups[groups.length - 1]
     if (msg.role === 'assistant' && last?.role === 'assistant') {
+      last.end = index
       last.timestamp = msg.timestamp
       last.thinking = joinParts(last.thinking, msg.thinking)
       last.system = joinParts(last.system, msg.system)
@@ -379,6 +390,8 @@ function groupSessionMessages(list: SessionMsg[]): DisplayMsg[] {
       continue
     }
     groups.push({
+      start: index,
+      end: index,
       role: msg.role,
       startedAt: msg.timestamp,
       timestamp: msg.timestamp,
@@ -409,6 +422,9 @@ const props = defineProps<{
   model?: string | null
   tokens?: number | null
   startedAt?: number | string | null
+  knownStats?: api.SessionMessageStats
+  targetOrdinal?: number
+  targetField?: string
   targetTimestamp?: number | string | null
   targetContent?: string | null
   searchQuery?: string | null
@@ -419,13 +435,18 @@ const emit = defineEmits<{ stats: [stats: api.SessionMessageStats | null] }>()
 
 const { t, locale } = useI18n()
 
-const PAGE_SIZE = 30
 const messages = ref<SessionMsg[]>([])
+const windowStart = ref(0)
 const displayMessages = computed(() =>
-  groupSessionMessages(messages.value).map(msg => ({
-    ...msg,
-    hint: messageHint(msg, locale.value),
-  })),
+  groupSessionMessages(messages.value).map(msg => {
+    const target = (props.targetOrdinal ?? -1) - windowStart.value
+    // Only split the rendering of the selected bubble. Its original message
+    // boundaries disambiguate repeated words in a single assistant turn.
+    const parts = target >= msg.start && target <= msg.end
+      ? messages.value.slice(msg.start, msg.end + 1).map(normalizeSessionMsg)
+      : [msg]
+    return { ...msg, parts, hint: messageHint(msg, locale.value) }
+  }),
 )
 
 function messageHint(msg: DisplayMsg, loc: string): string {
@@ -435,39 +456,13 @@ function messageHint(msg: DisplayMsg, loc: string): string {
   return end || start
 }
 const loading = ref(false)
-const loadingMore = ref(false)
 const loadingAll = ref(false)
 const hasMore = ref(false)
 const loadError = ref('')
 // Whole-session tally, counted by the backend (it pages the transcript the same
 // way this panel does, so the numbers match the bubbles below).
 const messageStats = ref<api.SessionMessageStats | null>(null)
-let offset = 0
-
-const messagesSentinel = ref<HTMLElement | null>(null)
-let messagesObserver: IntersectionObserver | null = null
-
-function setupMessagesObserver() {
-  if (messagesObserver) messagesObserver.disconnect()
-  if (typeof IntersectionObserver === 'undefined') return
-
-  messagesObserver = new IntersectionObserver(
-    entries => {
-      if (entries[0]?.isIntersecting && hasMore.value && !loadingMore.value && !loading.value && !loadingAll.value) {
-        loadMessages()
-      }
-    },
-    { root: msgListRef.value, rootMargin: '300px' },
-  )
-
-  if (messagesSentinel.value) {
-    messagesObserver.observe(messagesSentinel.value)
-  }
-}
-
-watch(messagesSentinel, () => {
-  setupMessagesObserver()
-})
+let revision = 0
 
 let autoScrollPinned = false
 let pinTimer: ReturnType<typeof setTimeout> | null = null
@@ -501,12 +496,6 @@ function handleListScroll() {
   }
 }
 
-function isNearBottom(): boolean {
-  if (!msgListRef.value) return true
-  const { scrollTop, scrollHeight, clientHeight } = msgListRef.value
-  return scrollHeight - scrollTop - clientHeight < 120
-}
-
 function setupContentObserver() {
   if (typeof MutationObserver === 'undefined' || !msgListRef.value) return
   if (contentObserver) contentObserver.disconnect()
@@ -520,48 +509,65 @@ function setupContentObserver() {
 
 watch(msgListRef, el => {
   if (el) {
-    setupMessagesObserver()
     setupContentObserver()
   }
 })
 
-async function loadMessages() {
-  if (!props.platformId || !props.sessionId) return
-  loading.value = true
+async function loadMessages(full = false) {
+  const { platformId, sessionId, targetOrdinal } = props
+  if (!platformId || !sessionId || loadingAll.value) return
+  const current = revision
+  const context = !full && targetOrdinal != null
+  const start = context ? Math.max(0, targetOrdinal - 50) : 0
+  const limit = context ? 101 : 5000
+  loading.value = !full
+  loadingAll.value = full
   loadError.value = ''
   try {
     const all: SessionMsg[] = []
-    let curOffset = 0
-    const BATCH_SIZE = 500
-    while (props.platformId && props.sessionId) {
-      const list = await api.getSessionMessages(props.platformId, props.sessionId, curOffset, BATCH_SIZE)
-      all.push(...list)
-      if (list.length < BATCH_SIZE) break
-      curOffset += list.length
-      if (curOffset >= 5000) break
-    }
-    messages.value = all
-    offset = all.length
-    hasMore.value = false
-    loadError.value = ''
-    if (searchVisible.value && searchQuery.value.trim()) {
-      nextTick(() => {
-        applyHighlights()
-      })
+    do {
+      const batch = await api.getSessionMessages(platformId, sessionId, start + all.length, limit + 1)
+      if (current !== revision) return
+      all.push(...batch)
+      if (batch.length <= limit) break
+    } while (full)
+    clearHighlights()
+    windowStart.value = start
+    hasMore.value = !full && (start > 0 || all.length > limit)
+    messages.value = full ? all : all.slice(0, limit)
+    // Full history is authoritative even when new messages arrived after search.
+    if (!hasMore.value) {
+      if (statsTimer) clearTimeout(statsTimer)
+      const user = displayMessages.value.filter(m => m.role === 'user').length
+      const total = displayMessages.value.length
+      messageStats.value = { user, total, assistant: total - user }
+      emit('stats', messageStats.value)
     }
   } catch (e: any) {
-    loadError.value = e?.SyncError || e?.message || String(e)
+    if (current !== revision) return
+    const error = e?.SyncError || e?.message || String(e)
+    if (full) showToast(error, 'error')
+    else loadError.value = error
+    return
   } finally {
-    loading.value = false
-    loadingMore.value = false
-    nextTick(() => {
-      handlePostLoadNavigation()
-    })
+    if (current === revision) {
+      loading.value = false
+      loadingAll.value = false
+    }
   }
+  await nextTick()
+  if (current !== revision) return
+  if (searchVisible.value && searchQuery.value) applyHighlights()
+  else if (!full) handlePostLoadNavigation()
+  else scrollToBottom()
 }
 
 function findTargetIndex(): number {
   const list = displayMessages.value
+  if (props.targetOrdinal != null) {
+    const index = props.targetOrdinal - windowStart.value
+    return list.findIndex(msg => msg.start <= index && msg.end >= index)
+  }
   if (props.targetTimestamp != null) {
     const tsNum = typeof props.targetTimestamp === 'string' ? Number(props.targetTimestamp) : props.targetTimestamp
     const idx = list.findIndex(
@@ -617,14 +623,11 @@ function locateTargetElement(targetIdx: number) {
   if (props.searchQuery && props.searchQuery.trim()) {
     searchQuery.value = props.searchQuery.trim()
     searchVisible.value = true
-    nextTick(() => {
-      applyHighlights()
-    })
   }
 }
 
 function handlePostLoadNavigation() {
-  const hasTarget = props.targetTimestamp != null || (props.targetContent && props.targetContent.trim().length > 0)
+  const hasTarget = props.targetOrdinal != null || props.targetTimestamp != null || (props.targetContent && props.targetContent.trim().length > 0)
   if (hasTarget) {
     const targetIdx = findTargetIndex()
     if (targetIdx !== -1) {
@@ -652,12 +655,13 @@ watch(
  *  the host (the modal renders them next to its Close button). */
 async function loadMessageStats() {
   if (!props.platformId || !props.sessionId) return
+  const current = revision
   const platformId = props.platformId
   const sessionId = props.sessionId
   try {
     const stats = await api.getSessionMessageStats(platformId, sessionId)
     // A slower answer for a session the user already left must not land.
-    if (props.platformId !== platformId || props.sessionId !== sessionId) return
+    if (current !== revision || !hasMore.value && !loading.value || props.platformId !== platformId || props.sessionId !== sessionId) return
     messageStats.value = stats
     emit('stats', stats)
   } catch (e) {
@@ -666,7 +670,7 @@ async function loadMessageStats() {
 }
 
 async function loadAllRemainingMessages() {
-  // All messages are already fully loaded on entry
+  if (hasMore.value && !loadingAll.value) await loadMessages(true)
 }
 
 /** (Re)start paging for the current identity. Called both when the identity
@@ -675,16 +679,20 @@ async function loadAllRemainingMessages() {
 function resetAndLoad() {
   if (!props.platformId || !props.sessionId) return
   messages.value = []
-  offset = 0
+  loadingAll.value = false
+  autoScrollPinned = false
+  windowStart.value = 0
   hasMore.value = false
   loadError.value = ''
   messageStats.value = null
   emit('stats', null)
-  if (!props.searchQuery) {
-    closeSearch()
-  }
+  closeSearch()
+  matchCase.value = matchWholeWord.value = useRegex.value = false
   loadMessages()
-  scheduleStats()
+  if (props.knownStats) {
+    messageStats.value = props.knownStats
+    emit('stats', props.knownStats)
+  } else scheduleStats()
 }
 
 // A preview pane reloads whenever the reader picks another row, and clicking
@@ -719,8 +727,13 @@ function scheduleStats() {
 }
 
 watch(
-  () => [props.active, props.platformId, props.sessionId] as const,
+  () => [props.active, props.platformId, props.sessionId, props.targetOrdinal] as const,
   ([open, platformId, sessionId]) => {
+    revision++
+    clearLoadTimers()
+    loading.value = true
+    messageStats.value = null
+    closeSearch()
     if (!open || !platformId || !sessionId) return
     scheduleLoad()
   },
@@ -747,10 +760,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  revision++
   clearLoadTimers()
   if (pinTimer) clearTimeout(pinTimer)
   window.removeEventListener('keydown', handleKeyDown, true)
-  messagesObserver?.disconnect()
   contentObserver?.disconnect()
 })
 </script>
@@ -759,6 +772,9 @@ onUnmounted(() => {
   <div class="flex flex-col flex-1 min-h-0 gap-3">
     <div class="text-xs pb-3 border-b flex items-center justify-between gap-3 flex-wrap" style="color: var(--ink-3); border-color: var(--hairline)">
       <div class="flex items-center gap-3 flex-wrap min-w-0">
+        <button v-if="hasMore" type="button" class="btn btn-secondary btn-sm" :disabled="loadingAll" @click="loadAllRemainingMessages">
+          {{ t(loadingAll ? 'session.loading_more' : 'session.load_full_session') }}
+        </button>
         <span v-if="projectPath" class="truncate">{{ projectPath }}</span>
         <span v-if="model" style="color: var(--accent)">{{ model }}</span>
         <span v-if="tokens != null" style="color: var(--warning)">
@@ -903,16 +919,23 @@ onUnmounted(() => {
                     <ChevronRight :size="18" stroke-width="2.25" class="ah-msg__thinking-icon" />
                     <span>{{ t('session.system_reminder') }}</span>
                   </summary>
-                  <pre class="ah-msg__thinking-body select-text">{{ msg.system }}</pre>
+                  <template v-for="(part, i) in msg.parts" :key="i">
+                    <pre v-if="part.system" data-field="system" :data-ordinal="windowStart + msg.start + i" class="ah-msg__thinking-body select-text">{{ part.system }}</pre>
+                  </template>
                 </details>
                 <details v-if="msg.thinking" class="ah-msg__thinking">
                   <summary>
                     <ChevronRight :size="18" stroke-width="2.25" class="ah-msg__thinking-icon" />
                     <span>{{ t('session.thinking') }}</span>
                   </summary>
-                  <pre class="ah-msg__thinking-body select-text">{{ msg.thinking }}</pre>
+                  <template v-for="(part, i) in msg.parts" :key="i">
+                    <pre v-if="part.thinking" data-field="thinking" :data-ordinal="windowStart + msg.start + i" class="ah-msg__thinking-body select-text">{{ part.thinking }}</pre>
+                  </template>
                 </details>
-                <div v-if="msg.content?.trim()" class="ah-msg__content select-text" v-html="renderMarkdown(msg.content)"></div>
+                <template v-for="(part, i) in msg.parts" :key="i">
+                  <div v-if="part.content?.trim()" data-field="content" :data-ordinal="windowStart + msg.start + i"
+                    class="ah-msg__content select-text" v-html="renderMarkdown(part.content)"></div>
+                </template>
               </div>
               <div v-if="msg.hint || msg.content?.trim()" class="ah-msg__meta">
                 <span v-if="msg.hint" class="ah-msg__hint">{{ msg.hint }}</span>
@@ -932,10 +955,6 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Infinite scroll sentinel for messages -->
-        <div v-if="hasMore" ref="messagesSentinel" class="py-2 flex justify-center">
-          <AppLoading v-if="loadingMore" class="py-2">{{ t('session.loading_more') }}</AppLoading>
-        </div>
       </div>
     </div>
   </div>

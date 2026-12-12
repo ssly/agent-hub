@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { Activity, BarChart3, Blend, CreditCard, Maximize2, Minimize2, RefreshCw, Timer, X } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
 import AppToast from '@/components/layout/AppToast.vue'
 import {
+  isTauri,
   getAntigravitySessionMonitorSnapshot,
   getClaudeSessionMonitorSnapshot,
   getClaudeUsage,
@@ -13,6 +14,7 @@ import {
   getCodexTrayUsage,
   getCursorSessionMonitorSnapshot,
   getGrokSessionMonitorSnapshot,
+  getPiSessionMonitorSnapshot,
   getOmpSessionMonitorSnapshot,
   getKimiSessionMonitorSnapshot,
   getKiroSessionMonitorSnapshot,
@@ -69,7 +71,7 @@ const providerLoading = ref<Record<UsageProvider, boolean>>({
   kiro: false,
 })
 const loading = computed(() => providerLoading.value[selectedProvider.value])
-const compactLoading = ref(import.meta.env.MODE !== 'web')
+const compactLoading = ref(isTauri)
 const providerErrors = ref<Record<UsageProvider, string | null>>({
   codex: null,
   'claude-code': null,
@@ -119,7 +121,7 @@ const RESET_CREDIT_FADE_MS = 160
 // Same data the Monitor tab shows (backend snapshots + change events), but
 // reduced to one line per session: status dot + agent + user question.
 // Same order as MONITOR_AGENTS / platform registry (monitor subset).
-const MONITOR_AGENTS_LIST: MonitorAgent[] = ['codex', 'claude', 'cursor', 'antigravity', 'grok', 'kimi', 'qwen', 'zcode', 'workbuddy', 'kiro', 'dsh', 'omp', 'opencode']
+const MONITOR_AGENTS_LIST: MonitorAgent[] = ['codex', 'claude', 'cursor', 'antigravity', 'grok', 'kimi', 'qwen', 'zcode', 'workbuddy', 'kiro', 'dsh', 'pi', 'omp', 'opencode']
 const MONITOR_CHANGED_EVENTS: Record<MonitorAgent, string> = {
   codex: 'session-monitor:codex-changed',
   claude: 'session-monitor:claude-changed',
@@ -132,6 +134,7 @@ const MONITOR_CHANGED_EVENTS: Record<MonitorAgent, string> = {
   workbuddy: 'session-monitor:workbuddy-changed',
   kiro: 'session-monitor:kiro-changed',
   dsh: 'session-monitor:dsh-changed',
+  pi: 'session-monitor:pi-changed',
   omp: 'session-monitor:omp-changed',
   opencode: 'session-monitor:opencode-changed',
 }
@@ -147,6 +150,7 @@ const MONITOR_SNAPSHOT_API: Record<MonitorAgent, () => Promise<MonitorSnapshot>>
   workbuddy: getWorkbuddySessionMonitorSnapshot,
   kiro: getKiroSessionMonitorSnapshot,
   dsh: getDshSessionMonitorSnapshot,
+  pi: getPiSessionMonitorSnapshot,
   omp: getOmpSessionMonitorSnapshot,
   opencode: getOpencodeSessionMonitorSnapshot,
 }
@@ -162,6 +166,7 @@ const monitorSnapshots = ref<Record<MonitorAgent, MonitorSnapshot>>({
   workbuddy: { revision: 0, sessions: [] },
   kiro: { revision: 0, sessions: [] },
   dsh: { revision: 0, sessions: [] },
+  pi: { revision: 0, sessions: [] },
   omp: { revision: 0, sessions: [] },
   opencode: { revision: 0, sessions: [] },
 })
@@ -229,7 +234,7 @@ const { docked, dockExpanded, dockAnimating, expand: expandDock, collapse: colla
     },
   })
 
-const trayVisible = ref(import.meta.env.MODE === 'web')
+const trayVisible = ref(!isTauri)
 const relativeNow = ref(Date.now())
 let relativeClock: ReturnType<typeof window.setInterval> | undefined
 
@@ -707,7 +712,6 @@ async function closeTray() {
 // so a force refresh here shows the same fresh numbers over there.
 async function broadcastUsageRefreshed(provider: UsageProvider) {
   try {
-    const { emit } = await import('@tauri-apps/api/event')
     await emit('usage-refreshed', { provider })
   } catch {
     // Browser preview has no Tauri event bus.
@@ -1368,7 +1372,7 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', handleDocumentVisibilityChange)
   // Browser-only mock route should be immediately previewable. The real hidden
   // tray window waits for a tray click so startup never consumes a query.
-  if (import.meta.env.MODE === 'web') {
+  if (!isTauri) {
     syncRelativeClock(true)
     applySharedSettings(await getUsageMonitorSettings())
     await loadMonitorAvailability()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '@/stores/app'
@@ -54,7 +54,7 @@ const breadcrumb = computed(() => {
     const names: Record<string, string> = {
       codex: 'Codex',
       'claude-code': 'Claude Code',
-      'grok-build': 'Grok Build',
+      'grok-build': 'Grok Build TUI',
       'kimi-code': 'Kimi Code',
       deepseek: 'DeepSeek Harness',
     }
@@ -100,6 +100,7 @@ async function handleOpenFolderClick() {
       skillsStore.selectedSkillName,
       skillsStore.selectedFolder,
       skillsStore.workspaceDirectory,
+      skillsStore.selectedEntry,
     )
   } catch (e: any) {
     showToast(t('skill.open_folder_failed'), 'error')
@@ -118,7 +119,8 @@ async function handleDeleteClick() {
   }
   resetConfirmDelete()
   try {
-    await skillsStore.performDeleteSkill(skillsStore.selectedSkillName, skillsStore.selectedFolder)
+    await skillsStore.performDeleteSkill(skillsStore.selectedSkillName, skillsStore.selectedFolder, skillsStore.selectedEntry)
+    void pluginsStore.invalidateSearch()
     showToast(t('skill.deleted'), 'success')
     appStore.refreshTrashCount()
     appStore.setView('plugins')
@@ -136,6 +138,8 @@ async function handleSyncClick() {
   if (!skillsStore.selectedSkillName) return
   try {
     await skillsStore.openSingleSync({
+      entry: skillsStore.selectedEntry,
+      flat: skillsStore.skills.find(s => s.entry === skillsStore.selectedEntry && s.folder === skillsStore.selectedFolder)?.flat,
       name: skillsStore.selectedSkillName,
       folder: skillsStore.selectedFolder || '',
     })
@@ -151,13 +155,18 @@ let searchDebounce: ReturnType<typeof setTimeout>
 function handleSearch(e: Event) {
   const query = (e.target as HTMLInputElement).value
   clearTimeout(searchDebounce)
+  if ((e as InputEvent).isComposing) return
+  if (!query.trim()) return pluginsStore.clearSearch()
   searchDebounce = setTimeout(() => {
     pluginsStore.doSearch(query)
     appStore.setView('plugins')
   }, 250)
 }
 
+watch([() => appStore.currentTab, () => appStore.currentView, () => pluginsStore.workspaceDirectory], () => clearTimeout(searchDebounce))
+onUnmounted(() => clearTimeout(searchDebounce))
 function handleClearSearch() {
+  clearTimeout(searchDebounce)
   pluginsStore.clearSearch()
 }
 
@@ -189,7 +198,7 @@ const totalPluginMatches = computed(() => {
         :value="pluginsStore.searchQuery"
         :placeholder="t('ui.search_placeholder')"
         class="ah-toolbar-search__input"
-        @input="handleSearch"
+        @input="handleSearch" @compositionend="handleSearch"
         @keydown.esc="handleClearSearch"
       />
       <span
@@ -204,7 +213,7 @@ const totalPluginMatches = computed(() => {
         v-if="pluginsStore.searchQuery"
         type="button"
         class="ah-toolbar-search__clear"
-        :title="t('action.clear')"
+        :title="t('plugin.search_clear')"
         @click="handleClearSearch"
       >
         <X :size="11" />

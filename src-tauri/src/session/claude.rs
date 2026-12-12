@@ -285,11 +285,15 @@ fn read_claude_messages_from_file(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
+    super::jsonl::page(offset, limit, |emit| visit_claude(path, emit))
+}
+
+fn visit_claude(
+    path: &Path,
+    mut emit: impl FnMut(SessionMessage) -> Result<bool, String>,
+) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|err| err.to_string())?;
     let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
     let mut pending_thinking = String::new();
     let mut pending_ts = 0i64;
 
@@ -306,26 +310,31 @@ fn read_claude_messages_from_file(
             continue;
         };
 
+        let mut error = None;
         let stop =
-            fold_claude_message(message, &mut pending_thinking, &mut pending_ts, |emitted| {
-                if matched >= offset {
-                    messages.push(emitted);
-                }
-                matched += 1;
-                messages.len() >= page_limit
-            });
+            fold_claude_message(
+                message,
+                &mut pending_thinking,
+                &mut pending_ts,
+                |msg| match emit(msg) {
+                    Ok(stop) => stop,
+                    Err(e) => {
+                        error = Some(e);
+                        true
+                    }
+                },
+            );
+        if let Some(e) = error {
+            return Err(e);
+        }
         if stop {
-            return Ok(messages);
+            return Ok(());
         }
     }
-
     if let Some(flushed) = flush_pending_thinking(&mut pending_thinking, pending_ts) {
-        if matched >= offset && messages.len() < page_limit {
-            messages.push(flushed);
-        }
+        emit(flushed)?;
     }
-
-    Ok(messages)
+    Ok(())
 }
 
 fn parse_claude_message_line(data: &Value) -> Option<SessionMessage> {
@@ -499,7 +508,12 @@ fn collect_claude_session_candidates() -> Result<Vec<ClaudeSessionCandidate>, St
             updated_at,
         });
     })?;
-    candidates.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    candidates.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then(left.path.cmp(&right.path))
+    });
     Ok(candidates)
 }
 
@@ -714,36 +728,29 @@ fn truncate_chars(value: String, max_chars: usize) -> String {
     }
 }
 
-pub fn search_claude_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let candidates = collect_claude_session_candidates()?;
-    let mut results = Vec::new();
-    for candidate in candidates {
-        let session = match extract_session_summary(
-            &candidate.path,
-            &candidate.project_path,
-            Some(candidate.updated_at),
-        ) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-
-        if let Ok(messages) = read_claude_messages_from_file(&candidate.path, 0, 999999) {
-            for msg in messages {
-                if msg.matches_query(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
+pub(super) fn search_claude_messages(search: &mut super::search::Search) -> Result<(), String> {
+    for c in collect_claude_session_candidates()? {
+        if search.stop()? {
+            break;
+        }
+        if search.skip_file() {
+            continue;
+        }
+        if let Some(id) = search.selected_id() {
+            if c.path.file_stem().and_then(|s| s.to_str()) != Some(id) {
+                continue;
             }
         }
+        let Ok(summary) = extract_session_summary(&c.path, &c.project_path, Some(c.updated_at))
+        else {
+            search.skipped_file(true);
+            continue;
+        };
+        search.scan(&summary, |emit| {
+            visit_claude(&c.path, |msg| emit(msg).map(|_| false))
+        })?;
     }
-    Ok(results)
+    Ok(())
 }
 
 #[cfg(test)]

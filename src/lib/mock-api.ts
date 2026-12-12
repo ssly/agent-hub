@@ -4,7 +4,7 @@
  * developed and tested in a regular browser via `npm run dev:web`.
  */
 
-import type { SupportedAgentInfo } from './api'
+import type { SupportedAgentInfo, SearchPage, SessionSearchOptions, SearchHit } from './api'
 
 // ---- Fake data generators ----
 
@@ -23,7 +23,7 @@ const PLATFORMS = [
   },
   {
     id: 'cursor',
-    display_name: 'Cursor',
+    display_name: 'Grok Build IDE',
     skill_dir: '~/.cursor/skills',
     skill_count: 3,
   },
@@ -35,7 +35,7 @@ const PLATFORMS = [
   },
   {
     id: 'grok-build',
-    display_name: 'Grok Build',
+    display_name: 'Grok Build TUI',
     skill_dir: '~/.grok/skills',
     skill_count: 2,
   },
@@ -68,6 +68,12 @@ const PLATFORMS = [
     display_name: 'DeepSeek Harness',
     skill_dir: '~/.dsh/skills',
     skill_count: 4,
+  },
+  {
+    id: 'pi',
+    display_name: 'Pi',
+    skill_dir: '~/.pi/agent/skills',
+    skill_count: 2,
   },
   {
     id: 'omp',
@@ -114,9 +120,9 @@ function makeSkillDetail(name: string) {
 const MCP_PLATFORMS = [
   { id: 'codex', display_name: 'Codex', server_count: 3, config_path: '~/.codex/config.toml', format: 'toml' },
   { id: 'claude-code', display_name: 'Claude Code', server_count: 4, config_path: '~/.claude.json', format: 'json' },
-  { id: 'cursor', display_name: 'Cursor', server_count: 2, config_path: '~/.cursor/mcp.json', format: 'json' },
+  { id: 'cursor', display_name: 'Grok Build IDE', server_count: 2, config_path: '~/.cursor/mcp.json', format: 'json' },
   { id: 'antigravity', display_name: 'Antigravity', server_count: 2, config_path: '~/.gemini/config/mcp_config.json', format: 'json' },
-  { id: 'grok-build', display_name: 'Grok Build', server_count: 1, config_path: '~/.grok/config.toml', format: 'toml' },
+  { id: 'grok-build', display_name: 'Grok Build TUI', server_count: 1, config_path: '~/.grok/config.toml', format: 'toml' },
   { id: 'kimi-code', display_name: 'Kimi Code', server_count: 2, config_path: '~/.kimi-code/mcp.json', format: 'json' },
   { id: 'qwen', display_name: 'Qwen Code', server_count: 1, config_path: '~/.qwen/settings.json', format: 'json' },
   { id: 'zcode', display_name: 'ZCode', server_count: 1, config_path: '~/.zcode/cli/config.json', format: 'json' },
@@ -162,21 +168,22 @@ function makeMcpServers(platformId: string) {
 const SESSION_PLATFORMS = [
   { id: 'codex', display_name: 'Codex', session_count: 5 },
   { id: 'claude-code', display_name: 'Claude Code', session_count: 28 },
-  { id: 'cursor', display_name: 'Cursor', session_count: 3 },
+  { id: 'cursor', display_name: 'Grok Build IDE', session_count: 3 },
   { id: 'antigravity', display_name: 'Antigravity', session_count: 6 },
-  { id: 'grok', display_name: 'Grok Build', session_count: 2 },
+  { id: 'grok', display_name: 'Grok Build TUI', session_count: 2 },
   { id: 'kimi', display_name: 'Kimi Code', session_count: 4 },
   { id: 'qwen', display_name: 'Qwen Code', session_count: 2 },
   { id: 'zcode', display_name: 'ZCode', session_count: 3 },
   { id: 'workbuddy', display_name: 'WorkBuddy', session_count: 2 },
   { id: 'kiro', display_name: 'Kiro', session_count: 3 },
   { id: 'dsh', display_name: 'DeepSeek Harness', session_count: 2 },
+  { id: 'pi', display_name: 'Pi', session_count: 1 },
   { id: 'omp', display_name: 'Oh My Pi', session_count: 1 },
   { id: 'opencode', display_name: 'OpenCode', session_count: 2 },
 ]
 
 function makeSessions(offset: number, limit: number, platformId = 'claude-code') {
-  const total = 28
+  const total = SESSION_PLATFORMS.find(p => p.id === platformId)?.session_count ?? 28
   const sessions = []
   for (let i = offset; i < Math.min(offset + limit, total); i++) {
     sessions.push({
@@ -216,7 +223,13 @@ function delay(ms = 150): Promise<void> {
 // ---- Mock implementations of all API functions ----
 
 // Skills / Platforms
-export async function listPlatforms() { await delay(); return PLATFORMS }
+export async function listPlatforms() {
+  await delay()
+  return PLATFORMS.map(p => ({
+    ...p, workspace_skill_dir: p.id === 'antigravity' ? '.agents/skills'
+      : p.id === 'opencode' ? '.opencode/skills' : p.skill_dir.replace(/^~\//, '').replace('/agent/', '/'),
+  }))
+}
 export async function getPlatformSkills(platformId: string, workspaceDir?: string) {
   await delay()
   return workspaceDir ? makeSkills(platformId).slice(0, 2) : makeSkills(platformId)
@@ -225,10 +238,10 @@ export async function getSkillDetail(_platformId: string, skillName: string, _fo
   await delay(200); return makeSkillDetail(skillName)
 }
 export async function openSkillFolder() { await delay(200) }
-export async function getSyncTargets() { await delay(); return PLATFORMS.map(p => ({ id: p.id, display_name: p.display_name })) }
+export async function getSyncTargets(id: string) { await delay(); return PLATFORMS.filter(p => p.id !== id).map(p => ({ id: p.id, display_name: p.display_name })) }
 export async function syncSkill(_sourcePlatformId?: string, _targetPlatformId?: string, _skillName?: string, _folder?: string, _overwrite?: boolean, _mode?: 'symlink' | 'copy') { await delay(500); return { success: true } }
 export async function syncFolder() { await delay(500); return { success: true } }
-export async function refreshPlatforms() { await delay(); return PLATFORMS }
+export const refreshPlatforms = listPlatforms
 export async function refreshPlatformSkills(platformId: string) { await delay(); return makeSkills(platformId) }
 export async function getLocale() { return localStorage.getItem('ah-locale') || 'zh-CN' }
 export async function setLocale(locale: string) { localStorage.setItem('ah-locale', locale) }
@@ -243,7 +256,7 @@ export async function searchPlugins(query: string, workspaceDir?: string) {
   const q = query.toLowerCase()
   const results: any[] = []
   for (const p of PLATFORMS) {
-    const skills = makeSkills(p.id).filter(s => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q))
+    const skills = (workspaceDir ? makeSkills(p.id).slice(0, 2) : makeSkills(p.id)).filter(s => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q))
     for (const s of skills) {
       results.push({
         platform_id: p.id,
@@ -255,7 +268,15 @@ export async function searchPlugins(query: string, workspaceDir?: string) {
       })
     }
   }
-  return results
+  for (const p of MCP_PLATFORMS) {
+    const servers = makeMcpServers(p.id)
+    for (const server of (workspaceDir ? servers.slice(0, 1) : servers)) {
+      if ([server.name, server.summary].some(value => value.toLowerCase().includes(q))) {
+        results.push({ platform_id: p.id, platform_name: p.display_name, kind: 'mcp', name: server.name, description: server.summary })
+      }
+    }
+  }
+  return { items: results, failed: [] }
 }
 export async function readSkillFile(_platformId: string, _skillName: string, _folder: string, filePath: string, _workspaceDir?: string) {
   await delay()
@@ -293,7 +314,13 @@ export async function getMcpServer(_platformId: string, name: string, _workspace
     postgres: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres', 'postgresql://localhost/mydb'] },
     'web-search': { command: 'npx', args: ['-y', '@anthropic/mcp-server-web-search'] },
   }
-  return { config_text: JSON.stringify(configs[name] || {}, null, 2), format: 'json' }
+  const config = configs[name] || {}
+  if (_platformId === 'codex') {
+    const text = '[mcp_servers.' + name + ']\ncommand = "npx"\nargs = ' + JSON.stringify(config.args || []) +
+      (config.env ? '\n[mcp_servers.' + name + '.env]\nGITHUB_TOKEN = "ghp_xxx"\n' : '')
+    return { config_text: text, preview: text.replace('ghp_xxx', '••••'), format: 'toml' }
+  }
+  return { config_text: JSON.stringify(config, null, 2), preview: JSON.stringify({ command: config.command, args: ['••••'] }, null, 2), format: 'json' }
 }
 export async function saveMcpServer() { await delay() }
 export async function deleteMcpServer() { await delay() }
@@ -327,15 +354,22 @@ export async function getQwenPlugins() {
 export async function listSessionPlatforms(pathFilter?: string) {
   await delay()
   if (pathFilter && pathFilter !== 'all') {
-    return SESSION_PLATFORMS.map((p, index) => ({
+    return SESSION_PLATFORMS.map(p => ({
       ...p,
-      session_count: index % 3 === 0 ? 3 : index % 3 === 1 ? 1 : 0,
+      session_count: makeSessions(0, p.session_count, p.id).sessions.filter(s => matchesPath(s.project_path, pathFilter)).length,
     }))
   }
   return SESSION_PLATFORMS
 }
-export async function listSessions(platformId: string, _pathFilter: string, offset: number, limit: number) {
-  await delay(200); return makeSessions(offset, limit, platformId)
+function matchesPath(path: string, filter: string) {
+  return !filter || filter === 'all' || (filter === 'unknown' ? !path : path === filter)
+}
+
+export async function listSessions(platformId: string, pathFilter: string, offset: number, limit: number) {
+  await delay(200)
+  const page = makeSessions(0, 100, platformId)
+  const sessions = page.sessions.filter(s => matchesPath(s.project_path, pathFilter))
+  return { ...page, sessions: sessions.slice(offset, offset + limit), total: sessions.length, offset, has_more: offset + limit < sessions.length }
 }
 export async function listSessionTerminals() {
   await delay()
@@ -348,13 +382,19 @@ export async function listSessionTerminals() {
 export async function resumeSession() { await delay(300); return 'claude --resume session-0' }
 export async function getSessionResumePreview(platformId: string, sessionId: string) {
   await delay(300)
+  const commands: Record<string, string> = {
+    codex: `codex resume ${sessionId}`,
+    cursor: `cursor-agent --resume=${sessionId}`,
+    grok: `grok --resume ${sessionId}`,
+    pi: `pi --session ${sessionId}`,
+  }
   return {
-    command: `cd '/Users/demo/projects/agent-hub' && ${platformId === 'codex' ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`}`,
+    command: `cd '/Users/demo/projects/agent-hub' && ${commands[platformId] ?? `claude --resume ${sessionId}`}`,
     last_user_message: '帮我把这个 Vue 3 组件重构成组合式函数,逻辑复用性太差了。',
     last_assistant_message: '已完成重构,逻辑抽到了 useSessionList 里,组件只负责渲染。',
   }
 }
-export async function getSessionMessages() {
+export async function getSessionMessages(_platformId?: string, _sessionId?: string, offset = 0, limit = 500) {
   await delay();
   const now = Date.now();
   return [
@@ -366,7 +406,7 @@ export async function getSessionMessages() {
     { role: 'user', content: '先改主题按钮吧。', timestamp: now - 3300 * 1000 },
     { role: 'user', content: '篮筐那关也一起删了。', timestamp: now - 3240 * 1000 },
     { role: 'assistant', content: '主题按钮和静止关卡都改好了。', timestamp: now - 3180 * 1000 },
-  ]
+  ].slice(offset, offset + limit)
 }
 export async function deleteSession() { await delay(200) }
 export async function deleteSessions(_platformId: string, sessionIds: string[]) {
@@ -439,35 +479,34 @@ export async function getSessionStats(days: number, _pathFilter?: string) {
     inactive_agents: days <= 1 ? 4 : 1,
   }
 }
-export async function searchSessionMessages(platformId: string, query: string) {
-  await delay();
-  const q = query.toLowerCase();
-  const now = Date.now();
-  return [
-    {
-      session_id: 'session-0',
-      session_title: '关于页面与电玩城投篮关卡优化',
-      project_path: '/Users/demo/projects/agent-hub',
-      platform_id: platformId,
-      message: {
-        role: 'user',
-        content: `关于页面，月亮和太阳，请在亮色下展示太阳，暗色下展示月亮。电玩城投篮相关的需求中，这里也提到了 ${query}，请仔细检查 ${query} 的具体处理逻辑，确保界面不会截断，自动到底部时能加载完。`,
-        timestamp: now - 3600 * 1000
-      }
-    },
-    {
-      session_id: 'session-0',
-      session_title: '关于页面与电玩城投篮关卡优化',
-      project_path: '/Users/demo/projects/agent-hub',
-      platform_id: platformId,
-      message: {
-        role: 'assistant',
-        content: `已针对你提到的 ${query} 进行了深度优化与重构。倒计时紧急态已调整完成，关于 ${query} 的第二处逻辑也同步生效，现在不仅展示简洁的上下文片段，而且点击任意匹配均可瞬达并高亮定位。`,
-        thinking: `检查用户提到的 ${query} 关键词，规划实现逻辑。`,
-        timestamp: now - 3540 * 1000
-      }
-    }
-  ].filter(item => item.message.content.toLowerCase().includes(q) || (item.message.thinking && item.message.thinking.toLowerCase().includes(q)));
+let generation = 0
+export async function cancelSessionSearch() { return ++generation }
+export async function searchSessionMessages(platformId: string, query: string, options: SessionSearchOptions, request: number): Promise<SearchPage> {
+  const q = query.trim().toLowerCase()
+  const messages = await getSessionMessages()
+  if (request !== generation) throw new Error('search_cancelled')
+  const groups: SearchPage['groups'] = []
+  const rows = makeSessions(0, 100, platformId).sessions
+  for (const session of rows.slice(options.offset)) {
+    if (options.sessionId && session.id !== options.sessionId) continue
+    if (!matchesPath(session.project_path, options.pathFilter)) continue
+    if (options.days && session.updated_at * 1000 < Date.now() - options.days * 86400000) continue
+    const metadata = !options.role && [session.title, session.project_path, session.id, session.model].some(text => text.toLowerCase().includes(q))
+    const hits: SearchHit[] = []
+    if (!options.titlesOnly) messages.forEach((m, ordinal) => {
+      if (options.role && options.role !== m.role) return
+      const field = m.content.toLowerCase().includes(q) ? 'content' : options.extras && m.thinking?.toLowerCase().includes(q) ? 'thinking' : null
+      if (!field) return
+      const body = m[field] || ''
+      const pos = body.toLowerCase().indexOf(q)
+      hits.push({ field, role: m.role, ordinal, timestamp: m.timestamp, snippet: body.slice(Math.max(0, pos - 60), pos + q.length + 80) })
+    })
+    if (metadata || hits.length) groups.push({
+      platform_id: platformId, session_id: session.id, session_title: session.title, project_path: session.project_path,
+      count: hits.length, hits: options.sessionId ? hits.slice(options.hitOffset) : hits.slice(0, 2), metadata,
+    })
+  }
+  return { groups, next: null, failed: 0 }
 }
 
 // Trash
@@ -623,15 +662,16 @@ export async function setUsageAgentListening(agent: string, enabled: boolean) {
 const mockSupportedAgents: SupportedAgentInfo[] = [
   { id: 'codex', display_name: 'Codex', user_dir_display: '~/.codex', user_dir_resolved: '/Users/mock/.codex', exists: true, enabled: true },
   { id: 'claude-code', display_name: 'Claude Code', user_dir_display: '~/.claude', user_dir_resolved: '/Users/mock/.claude', exists: true, enabled: true },
-  { id: 'cursor', display_name: 'Cursor', user_dir_display: '~/.cursor', user_dir_resolved: '/Users/mock/.cursor', exists: false, enabled: false },
+  { id: 'cursor', display_name: 'Grok Build IDE', user_dir_display: '~/.cursor', user_dir_resolved: '/Users/mock/.cursor', exists: false, enabled: false },
   { id: 'antigravity', display_name: 'Antigravity', user_dir_display: '~/.gemini', user_dir_resolved: '/Users/mock/.gemini', exists: true, enabled: true },
-  { id: 'grok-build', display_name: 'Grok Build', user_dir_display: '~/.grok', user_dir_resolved: '/Users/mock/.grok', exists: false, enabled: false },
+  { id: 'grok-build', display_name: 'Grok Build TUI', user_dir_display: '~/.grok', user_dir_resolved: '/Users/mock/.grok', exists: false, enabled: false },
   { id: 'kimi-code', display_name: 'Kimi Code', user_dir_display: '~/.kimi-code', user_dir_resolved: '/Users/mock/.kimi-code', exists: true, enabled: true },
   { id: 'qwen', display_name: 'Qwen Code', user_dir_display: '~/.qwen', user_dir_resolved: '/Users/mock/.qwen', exists: false, enabled: false },
   { id: 'zcode', display_name: 'ZCode', user_dir_display: '~/.zcode', user_dir_resolved: '/Users/mock/.zcode', exists: false, enabled: false },
   { id: 'workbuddy', display_name: 'WorkBuddy', user_dir_display: '~/.workbuddy', user_dir_resolved: '/Users/mock/.workbuddy', exists: false, enabled: false },
   { id: 'kiro', display_name: 'Kiro', user_dir_display: '~/.kiro', user_dir_resolved: '/Users/mock/.kiro', exists: false, enabled: false },
   { id: 'dsh', display_name: 'DeepSeek Harness', user_dir_display: '~/.dsh', user_dir_resolved: '/Users/mock/.dsh', exists: true, enabled: true },
+  { id: 'pi', display_name: 'Pi', user_dir_display: '~/.pi', user_dir_resolved: '/Users/mock/.pi', exists: true, enabled: true },
   { id: 'omp', display_name: 'Oh My Pi', user_dir_display: '~/.omp', user_dir_resolved: '/Users/mock/.omp', exists: false, enabled: false },
   { id: 'opencode', display_name: 'OpenCode', user_dir_display: '~/.config/opencode', user_dir_resolved: '/Users/mock/.config/opencode', exists: true, enabled: true },
 ]
@@ -1359,6 +1399,36 @@ export async function applyDshHookChange(action: 'install' | 'uninstall', _expec
   return getDshHookStatus()
 }
 
+const PI_PLUGIN_COMMAND = 'agent-hub-pi-monitor'
+const PI_EXTENSION_DIR = '~/.pi/agent/extensions/agent-hub-pi-monitor.ts'
+let piHookInstalled = false
+let piMonitorSessions = [
+  {
+    sessionId: 'pi-mock-1',
+    turnId: 'turn-1',
+    source: 'terminal',
+    status: 'running',
+    cwd: '/Users/demo/projects/agent-hub',
+    userPrompt: '把 Pi 的会话监听接进来。',
+    assistantReply: null,
+    updatedAt: Date.now() - 12_000,
+    unread: false,
+  },
+]
+
+export async function getPiSessionMonitorSnapshot() {
+  await delay()
+  return {
+    revision: 1,
+    sessions: piMonitorSessions,
+  }
+}
+
+export async function deletePiSessionMonitorSession(sessionId: string) {
+  await delay()
+  piMonitorSessions = piMonitorSessions.filter(session => session.sessionId !== sessionId)
+}
+
 const OMP_PLUGIN_COMMAND = 'agent-hub-omp-monitor'
 const OMP_EXTENSION_DIR = '~/.omp/agent/extensions/agent-hub-omp-monitor'
 let ompHookInstalled = false
@@ -1434,6 +1504,7 @@ function mockMonitorSessionList(agent: string): MockMonitorSession[] {
     case 'workbuddy': return workbuddyMonitorSessions
     case 'kiro': return kiroMonitorSessions
     case 'dsh': return dshMonitorSessions
+    case 'pi': return piMonitorSessions
     case 'omp': return ompMonitorSessions
     case 'opencode': return opencodeMonitorSessions
     default: return []
@@ -1450,6 +1521,19 @@ export async function markSessionMonitorSessionRead(
   if (session?.unread && session.updatedAt === observedUpdatedAt) {
     session.unread = false
   }
+}
+
+export async function getPiHookStatus() {
+  return makeHookStatus(piHookInstalled, PI_EXTENSION_DIR, PI_PLUGIN_COMMAND, 1)
+}
+
+export async function previewPiHookChange(action: 'install' | 'uninstall') {
+  return makeHookPreview(action, PI_EXTENSION_DIR, PI_PLUGIN_COMMAND)
+}
+
+export async function applyPiHookChange(action: 'install' | 'uninstall', _expectedBeforeHash: string) {
+  piHookInstalled = action === 'install'
+  return getPiHookStatus()
 }
 
 export async function getOmpHookStatus() {
@@ -1550,7 +1634,7 @@ export async function stopDshWeb() {
 // Browser preview shows every monitor agent (no real home directory to probe).
 export async function listAvailableMonitorAgents() {
   await delay()
-  return ['codex', 'claude', 'cursor', 'antigravity', 'grok', 'kimi', 'qwen', 'zcode', 'workbuddy', 'kiro', 'dsh', 'omp', 'opencode']
+  return ['codex', 'claude', 'cursor', 'antigravity', 'grok', 'kimi', 'qwen', 'zcode', 'workbuddy', 'kiro', 'dsh', 'pi', 'omp', 'opencode']
 }
 
 let mockPendingLocateSession: any = null

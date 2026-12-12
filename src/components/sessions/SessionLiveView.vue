@@ -58,12 +58,18 @@ function monitorSessionKey(session: AgentSessionState): string {
 }
 
 const filteredSessions = computed(() => {
-  const dir = sessionsStore.directoryFilter?.trim().toLowerCase()
+  const dir = sessionsStore.directoryFilter
   if (!dir) return store.allSessions
-  return store.allSessions.filter(s => {
-    const cwd = (s.cwd || '').trim().toLowerCase()
-    return cwd === dir || cwd.startsWith(dir + '/') || cwd.startsWith(dir + '\\')
-  })
+  const normalize = (path: string) => {
+    let value = path.trim().replace(/^file:\/\//i, '')
+    if (/^file:/i.test(path)) {
+      try { value = decodeURIComponent(value) } catch { /* malformed escape */ }
+    }
+    value = value.replace(/[\\/]+$/, '')
+    return /^\/?[A-Za-z]:/.test(value) ? value.replace(/^\//, '').replaceAll('\\', '/').toLowerCase() : value
+  }
+  const selected = normalize(dir)
+  return store.allSessions.filter(s => s.cwd && normalize(s.cwd) === selected)
 })
 
 const runningCount = computed(

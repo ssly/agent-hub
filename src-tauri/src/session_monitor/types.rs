@@ -14,6 +14,7 @@ pub enum AgentKind {
     Workbuddy,
     Kiro,
     Dsh,
+    Pi,
     Omp,
     Opencode,
 }
@@ -21,7 +22,7 @@ pub enum AgentKind {
 impl AgentKind {
     /// Same relative order as `platform/registry.rs` builtin platforms
     /// (monitor subset: no Shared).
-    pub const ALL: [AgentKind; 13] = [
+    pub const ALL: [AgentKind; 14] = [
         Self::Codex,
         Self::Claude,
         Self::Cursor,
@@ -33,6 +34,7 @@ impl AgentKind {
         Self::Workbuddy,
         Self::Kiro,
         Self::Dsh,
+        Self::Pi,
         Self::Omp,
         Self::Opencode,
     ];
@@ -50,6 +52,7 @@ impl AgentKind {
             Self::Workbuddy => "workbuddy",
             Self::Kiro => "kiro",
             Self::Dsh => "dsh",
+            Self::Pi => "pi",
             Self::Omp => "omp",
             Self::Opencode => "opencode",
         }
@@ -68,6 +71,7 @@ impl AgentKind {
             Self::Workbuddy => "workbuddy-state.json",
             Self::Kiro => "kiro-state.json",
             Self::Dsh => "dsh-state.json",
+            Self::Pi => "pi-state.json",
             Self::Omp => "omp-state.json",
             Self::Opencode => "opencode-state.json",
         }
@@ -86,6 +90,7 @@ impl AgentKind {
             Self::Workbuddy => "session-monitor:workbuddy-changed",
             Self::Kiro => "session-monitor:kiro-changed",
             Self::Dsh => "session-monitor:dsh-changed",
+            Self::Pi => "session-monitor:pi-changed",
             Self::Omp => "session-monitor:omp-changed",
             Self::Opencode => "session-monitor:opencode-changed",
         }

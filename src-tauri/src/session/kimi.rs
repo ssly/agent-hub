@@ -26,9 +26,7 @@ pub fn get_kimi_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let root = kimi_sessions_dir()?;
-    let dir = find_kimi_session_dir_in(&root, session_id)?;
-    read_kimi_messages_from_jsonl(&wire_file_path(&dir), offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn delete_kimi_session(session_id: &str) -> Result<(), String> {
@@ -75,33 +73,6 @@ pub fn last_kimi_messages(
     }
 
     Ok((last_user, last_assistant))
-}
-
-pub fn search_kimi_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let root = kimi_sessions_dir()?;
-    let sessions = collect_kimi_sessions()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(dir) = find_kimi_session_dir_in(&root, &session.id) else {
-            continue;
-        };
-        if let Ok(messages) = read_kimi_messages_from_jsonl(&wire_file_path(&dir), 0, 999999) {
-            for msg in messages {
-                if msg.matches_query(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
-            }
-        }
-    }
-    Ok(results)
 }
 
 /// Kimi Code stores sessions under
@@ -279,50 +250,43 @@ fn wire_file_path(session_dir: &Path) -> PathBuf {
     session_dir.join("agents").join("main").join("wire.jsonl")
 }
 
+#[cfg(test)]
 fn read_kimi_messages_from_jsonl(
     path: &Path,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
-    let mut pending_thinking = String::new();
+    super::jsonl::page(offset, limit, |emit| visit_file(path, emit))
+}
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if let Some(thinking) = extract_kimi_think(&value) {
-            push_pending_thinking(&mut pending_thinking, &thinking);
-            continue;
-        }
-        let Some(mut message) = parse_kimi_wire_line(&value) else {
-            continue;
-        };
-        if message.role == "assistant" {
-            message.thinking = take_pending_thinking(&mut pending_thinking);
-        } else {
-            pending_thinking.clear();
-        }
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let root = kimi_sessions_dir()?;
+    let dir = find_kimi_session_dir_in(&root, session_id)?;
+    visit_file(&wire_file_path(&dir), emit)
+}
 
-        if matched >= offset {
-            messages.push(message);
-            if messages.len() >= page_limit {
-                break;
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    let mut pending = String::new();
+    super::jsonl::visit(
+        path,
+        |value| {
+            if let Some(thinking) = extract_kimi_think(value) {
+                push_pending_thinking(&mut pending, &thinking);
+                return None;
             }
-        }
-        matched += 1;
-    }
-
-    Ok(messages)
+            let mut message = parse_kimi_wire_line(value)?;
+            if message.role == "assistant" {
+                message.thinking = take_pending_thinking(&mut pending);
+            } else {
+                pending.clear();
+            }
+            Some(message)
+        },
+        emit,
+    )
 }
 
 /// wire.jsonl is Kimi's event log, not a message list. Two event kinds map to

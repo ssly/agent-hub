@@ -9,4 +9,4 @@ pub use parser::{
 pub use registry::{
     builtin_mcp_platforms, find_mcp_platform, find_workspace_mcp_platform, McpFormat,
 };
-pub use writer::{delete_mcp_server, import_mcp_server, save_mcp_server};
+pub use writer::{delete_mcp_server, import_mcp_server, restore_mcp_server, save_mcp_server};

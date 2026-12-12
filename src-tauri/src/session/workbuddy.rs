@@ -119,8 +119,7 @@ pub fn get_workbuddy_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let path = find_workbuddy_session_file(session_id)?;
-    read_workbuddy_messages_from_jsonl(&path, offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn delete_workbuddy_session(session_id: &str) -> Result<(), String> {
@@ -198,32 +197,6 @@ pub fn last_workbuddy_messages(
     }
 
     Ok((last_user, last_assistant))
-}
-
-pub fn search_workbuddy_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions = list_workbuddy_sessions_all()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(path) = find_workbuddy_session_file(&session.id) else {
-            continue;
-        };
-        if let Ok(messages) = read_workbuddy_messages_from_jsonl(&path, 0, 999999) {
-            for msg in messages {
-                if msg.matches_query(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
-            }
-        }
-    }
-    Ok(results)
 }
 
 fn workbuddy_roots() -> Vec<PathBuf> {
@@ -473,37 +446,30 @@ fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     })
 }
 
+#[cfg(test)]
 fn read_workbuddy_messages_from_jsonl(
     path: &Path,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut pending_thinking = String::new();
+    super::jsonl::page(offset, limit, |emit| visit_file(path, emit))
+}
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue,
-        };
-        let val: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let path = find_workbuddy_session_file(session_id)?;
+    visit_file(&path, emit)
+}
 
-        if let Some(msg) = parse_workbuddy_message_line(&val, &mut pending_thinking) {
-            messages.push(msg);
-        }
-    }
-
-    let total = messages.len();
-    if offset >= total {
-        return Ok(Vec::new());
-    }
-    let end = (offset + limit).min(total);
-    Ok(messages[offset..end].to_vec())
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    let mut pending = String::new();
+    super::jsonl::visit(
+        path,
+        |value| parse_workbuddy_message_line(value, &mut pending),
+        emit,
+    )
 }
 
 fn parse_workbuddy_message_line(

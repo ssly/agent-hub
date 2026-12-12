@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Activity, Blocks, ChartColumn, FolderOpen, Gauge, Globe2, MessagesSquare, Settings, Trash2, UserRound, X } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
-import { useSkillsStore } from '@/stores/skills'
 import { usePluginsStore } from '@/stores/plugins'
 import { LIVE_PLATFORM_ID, STATS_PLATFORM_ID, useSessionsStore } from '@/stores/sessions'
 import {
@@ -22,7 +21,6 @@ import SettingsModal from '@/components/settings/SettingsModal.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const skillsStore = useSkillsStore()
 const pluginsStore = usePluginsStore()
 const sessionsStore = useSessionsStore()
 const sessionMonitorStore = useSessionMonitorStore()
@@ -38,17 +36,7 @@ function openSettings() {
 
 async function handleSettingsChange() {
   await handleRefresh()
-  if (appStore.currentTab === 'plugins') {
-    await skillsStore.refreshPlatforms()
-  } else if (appStore.currentTab === 'sessions') {
-    await Promise.all([
-      sessionsStore.refreshPlatforms(true),
-      sessionMonitorStore.loadAvailability(true),
-      sessionMonitorStore.refresh({ background: true }),
-    ])
-  } else if (appStore.currentTab === 'accounts') {
-    if (switchStore.selectedAgent) await switchStore.loadSelectedAgent()
-  }
+  if (appStore.currentTab === 'sessions') await sessionMonitorStore.loadAvailability(true)
 }
 
 const workspaceName = computed(() => {
@@ -113,10 +101,7 @@ async function handleTabClick(tabId: typeof tabs[number]['id']) {
   appStore.switchTab(tabId)
   if (tabId === 'sessions') {
     sessionMonitorStore.initialize()
-    sessionsStore.isLoading = true
-    sessionsStore.refreshPlatforms().finally(() => {
-      sessionsStore.isLoading = false
-    })
+    await sessionsStore.refreshPlatforms(true)
   } else if (tabId === 'accounts') {
     const validAgents = ['codex', 'claude-code', 'kiro', 'deepseek']
     const stored = localStorage.getItem('ah-switch-agent')
@@ -134,15 +119,10 @@ async function handleRefresh() {
   if (appStore.currentTab === 'plugins') {
     await pluginsStore.refreshPlatforms()
   } else if (appStore.currentTab === 'sessions') {
-    sessionsStore.isLoading = true
-    try {
-      await Promise.all([
-        sessionsStore.refreshPlatforms(true),
-        sessionMonitorStore.refresh({ background: true }),
-      ])
-    } finally {
-      sessionsStore.isLoading = false
-    }
+    await Promise.all([
+      sessionsStore.refreshPlatforms(true),
+      sessionMonitorStore.refresh({ background: true }),
+    ])
   } else if (appStore.currentTab === 'accounts') {
     if (switchStore.selectedAgent) await switchStore.loadSelectedAgent()
   }

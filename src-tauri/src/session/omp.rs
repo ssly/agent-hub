@@ -8,113 +8,126 @@ use serde_json::Value;
 use crate::paths::join_relative;
 use crate::session::models::{take_pending_thinking, SessionMessage, SessionSummary};
 
-const PLATFORM_ID: &str = "omp";
+// Pi and Oh My Pi share the same append-only session tree format.
+#[derive(Clone, Copy)]
+pub struct Sessions(&'static str);
+pub const PI: Sessions = Sessions("pi");
+pub const OMP: Sessions = Sessions("omp");
 
-pub fn count_omp_sessions() -> Result<usize, String> {
-    Ok(list_omp_session_files()?.len())
-}
-
-pub fn list_omp_sessions_all() -> Result<Vec<SessionSummary>, String> {
-    let mut sessions = Vec::new();
-    for path in list_omp_session_files()? {
-        if let Some(summary) = read_session_summary(&path) {
-            sessions.push(summary);
+impl Sessions {
+    fn sessions_dir(self) -> Result<PathBuf, String> {
+        if self.0 == "pi" {
+            return dirs::home_dir()
+                .map(|home| home.join(".pi/agent/sessions"))
+                .ok_or_else(|| "Unable to resolve HOME directory".to_string());
         }
+        Ok(omp_agent_dir()?.join("sessions"))
     }
-    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    Ok(sessions)
-}
+    fn files(self) -> Result<Vec<PathBuf>, String> {
+        list_omp_session_files_in(&self.sessions_dir()?)
+    }
 
-#[cfg(test)]
-fn get_omp_messages_in(
-    sessions_root: PathBuf,
-    session_id: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Vec<SessionMessage>, String> {
-    let path = find_session_file_in(sessions_root, session_id)?;
-    let transcript = parse_session_file(&path)?;
-    Ok(page_messages(&transcript.messages, offset, limit))
-}
+    pub fn count(self) -> Result<usize, String> {
+        Ok(self.files()?.len())
+    }
 
-pub fn get_omp_messages(
-    session_id: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Vec<SessionMessage>, String> {
-    let path = find_session_file_in(omp_sessions_dir()?, session_id)?;
-    let transcript = parse_session_file(&path)?;
-    Ok(page_messages(&transcript.messages, offset, limit))
-}
-
-#[cfg(test)]
-fn delete_omp_session_in(sessions_root: PathBuf, session_id: &str) -> Result<(), String> {
-    let path = find_session_file_in(sessions_root, session_id)?;
-    fs::remove_file(&path)
-        .map_err(|err| format!("Failed to delete Oh My Pi session {}: {}", session_id, err))
-}
-
-pub fn delete_omp_session(session_id: &str) -> Result<(), String> {
-    let path = find_session_file_in(omp_sessions_dir()?, session_id)?;
-    fs::remove_file(&path)
-        .map_err(|err| format!("Failed to delete Oh My Pi session {}: {}", session_id, err))
-}
-
-/// Streaming-free resume preview: reuse the parsed active branch and keep the
-/// last user/assistant messages.
-pub fn last_omp_messages(
-    session_id: &str,
-) -> Result<(Option<SessionMessage>, Option<SessionMessage>), String> {
-    let path = find_session_file_in(omp_sessions_dir()?, session_id)?;
-    let transcript = parse_session_file(&path)?;
-    let last_user = transcript
-        .messages
-        .iter()
-        .rev()
-        .find(|msg| msg.role == "user")
-        .cloned();
-    let last_assistant = transcript
-        .messages
-        .iter()
-        .rev()
-        .find(|msg| msg.role == "assistant")
-        .cloned();
-    Ok((last_user, last_assistant))
-}
-
-pub fn search_omp_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let mut results = Vec::new();
-    for path in list_omp_session_files()? {
-        let Some(summary) = read_session_summary(&path) else {
-            continue;
-        };
-        let transcript = parse_session_file(&path);
-        let messages = match transcript {
-            Ok(transcript) => transcript.messages,
-            Err(_) => continue,
-        };
-        for msg in messages {
-            if msg.matches_query(query_lower) {
-                results.push(crate::session::SessionSearchResult {
-                    session_id: summary.id.clone(),
-                    session_title: summary.title.clone(),
-                    project_path: summary.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message: msg,
-                });
+    pub fn list(self) -> Result<Vec<SessionSummary>, String> {
+        let mut sessions = Vec::new();
+        for path in self.files()? {
+            if let Some(summary) = read_session_summary(&path, self.0) {
+                sessions.push(summary);
             }
         }
+        sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        Ok(sessions)
     }
-    Ok(results)
-}
 
-/// Enumerate `~/.omp/agent/sessions/<encoded-cwd>/<ts>_<sessionId>.jsonl`.
-/// Legacy hashed buckets (17.2.5–17.2.8) use the same two-level shape, so
-/// both layouts are covered by the same scan.
-fn list_omp_session_files() -> Result<Vec<PathBuf>, String> {
-    list_omp_session_files_in(&omp_sessions_dir()?)
+    #[cfg(test)]
+    fn get_omp_messages_in(
+        sessions_root: PathBuf,
+        session_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<SessionMessage>, String> {
+        let path = find_session_file_in(sessions_root, session_id)?;
+        let transcript = parse_session_file(&path)?;
+        Ok(page_messages(&transcript.messages, offset, limit))
+    }
+
+    pub fn messages(
+        self,
+        session_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<SessionMessage>, String> {
+        let path = find_session_file_in(self.sessions_dir()?, session_id)?;
+        let transcript = parse_session_file(&path)?;
+        Ok(page_messages(&transcript.messages, offset, limit))
+    }
+
+    #[cfg(test)]
+    fn delete_omp_session_in(sessions_root: PathBuf, session_id: &str) -> Result<(), String> {
+        let path = find_session_file_in(sessions_root, session_id)?;
+        fs::remove_file(&path)
+            .map_err(|err| format!("Failed to delete session {}: {}", session_id, err))
+    }
+
+    pub fn delete(self, session_id: &str) -> Result<(), String> {
+        let path = find_session_file_in(self.sessions_dir()?, session_id)?;
+        fs::remove_file(&path)
+            .map_err(|err| format!("Failed to delete session {}: {}", session_id, err))
+    }
+
+    /// Streaming-free resume preview: reuse the parsed active branch and keep the
+    /// last user/assistant messages.
+    pub fn last(
+        self,
+        session_id: &str,
+    ) -> Result<(Option<SessionMessage>, Option<SessionMessage>), String> {
+        let path = find_session_file_in(self.sessions_dir()?, session_id)?;
+        let transcript = parse_session_file(&path)?;
+        let last_user = transcript
+            .messages
+            .iter()
+            .rev()
+            .find(|msg| msg.role == "user")
+            .cloned();
+        let last_assistant = transcript
+            .messages
+            .iter()
+            .rev()
+            .find(|msg| msg.role == "assistant")
+            .cloned();
+        Ok((last_user, last_assistant))
+    }
+
+    pub(super) fn search(self, search: &mut super::search::Search) -> Result<(), String> {
+        let mut files = if let Some(id) = search.selected_id() {
+            vec![find_session_file_in(self.sessions_dir()?, id)?]
+        } else {
+            self.files()?
+        };
+        files.sort_by_cached_key(|path| {
+            (
+                std::cmp::Reverse(path.metadata().and_then(|m| m.modified()).ok()),
+                path.clone(),
+            )
+        });
+        for path in files {
+            if search.stop()? {
+                break;
+            }
+            if search.skip_file() {
+                continue;
+            }
+            let Some((summary, messages)) = read_with_messages(&path, self.0) else {
+                search.skipped_file(true);
+                continue;
+            };
+            search.visit(&summary, || Ok(messages))?;
+        }
+        Ok(())
+    }
 }
 
 fn list_omp_session_files_in(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -155,7 +168,7 @@ fn find_session_file_in(sessions_root: PathBuf, session_id: &str) -> Result<Path
         if path
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .map(|stem| stem.ends_with(session_id))
+            .map(|stem| stem.rsplit('_').next() == Some(session_id))
             .unwrap_or(false)
         {
             return Ok(path);
@@ -169,10 +182,17 @@ fn find_session_file_in(sessions_root: PathBuf, session_id: &str) -> Result<Path
             }
         }
     }
-    Err(format!("Oh My Pi session not found for id: {}", session_id))
+    Err(format!("Session not found for id: {}", session_id))
 }
 
-fn read_session_summary(path: &Path) -> Option<SessionSummary> {
+fn read_session_summary(path: &Path, platform: &str) -> Option<SessionSummary> {
+    read_with_messages(path, platform).map(|(summary, _)| summary)
+}
+
+fn read_with_messages(
+    path: &Path,
+    platform: &str,
+) -> Option<(SessionSummary, Vec<SessionMessage>)> {
     let fallback_updated_at = fs::metadata(path)
         .ok()
         .and_then(|meta| meta.modified().ok())
@@ -197,24 +217,34 @@ fn read_session_summary(path: &Path) -> Option<SessionSummary> {
         .title
         .clone()
         .filter(|title| !title.trim().is_empty())
+        .or_else(|| {
+            transcript
+                .messages
+                .iter()
+                .find(|msg| msg.role == "user")
+                .map(|msg| msg.content.trim().chars().take(80).collect())
+        })
         .unwrap_or_else(|| id.clone());
     let project_path = header
         .get("cwd")
         .and_then(|v| v.as_str())
         .map(|v| v.to_string())
         .unwrap_or_default();
-    Some(SessionSummary {
-        id,
-        title,
-        project_path,
-        model: transcript.model,
-        started_at: transcript.started_at,
-        updated_at: fallback_updated_at,
-        message_count: Some(transcript.messages.len() as u32),
-        tokens_used: transcript.tokens_used,
-        platform_id: PLATFORM_ID.to_string(),
-        source: Some("terminal".to_string()),
-    })
+    Some((
+        SessionSummary {
+            id,
+            title,
+            project_path,
+            model: transcript.model,
+            started_at: transcript.started_at,
+            updated_at: fallback_updated_at,
+            message_count: Some(transcript.messages.len() as u32),
+            tokens_used: transcript.tokens_used,
+            platform_id: platform.to_string(),
+            source: Some("terminal".to_string()),
+        },
+        transcript.messages,
+    ))
 }
 
 /// The first line of a current file is a fixed 256-byte `type: "title"` slot
@@ -329,6 +359,14 @@ fn parse_session_file(path: &Path) -> Result<SessionTranscript, String> {
                         .map(|v| v.trim().to_string())
                         .filter(|v| !v.is_empty());
                 }
+            }
+            Some("session_info") => {
+                title = value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
             }
             Some("title_change") => {
                 // Append-only rename audit; the latest rename wins unless the
@@ -541,15 +579,35 @@ fn omp_agent_dir() -> Result<PathBuf, String> {
     Ok(join_relative(home, ".omp/agent"))
 }
 
-fn omp_sessions_dir() -> Result<PathBuf, String> {
-    Ok(omp_agent_dir()?.join("sessions"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn pi_header_without_title_slot_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ts_123.jsonl");
+        let data = r#"{"type":"session","version":3,"id":"123","cwd":"/project"}
+{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"Hello Pi"}}
+"#;
+        fs::write(&path, data).unwrap();
+        let summary = read_session_summary(&path, "pi").unwrap();
+        assert_eq!(summary.title, "Hello Pi");
+        assert_eq!(summary.platform_id, "pi");
+        fs::write(
+            &path,
+            format!(
+                "{data}{}",
+                json!({"type":"session_info","id":"n","parentId":"u","name":"Renamed"})
+            ),
+        )
+        .unwrap();
+        let summary = read_session_summary(&path, "pi").unwrap();
+        assert_eq!(summary.title, "Renamed");
+        assert_eq!(summary.message_count, Some(1));
+    }
 
     /// Write a realistic session file: 256-byte title slot + header + a
     /// branched tree of message entries. Returns the file path.
@@ -707,7 +765,7 @@ mod tests {
         );
         fs::write(&path, fs::read_to_string(&path).unwrap()).unwrap();
 
-        let summary = read_session_summary(&path).expect("summary");
+        let summary = read_session_summary(&path, "omp").expect("summary");
         assert_eq!(summary.id, "omp-2");
         assert_eq!(summary.title, "Oh My Pi 调研");
         assert_eq!(summary.project_path, "/tmp/omp-work");
@@ -743,7 +801,8 @@ mod tests {
             &entries,
         );
 
-        let page = get_omp_messages_in(temp.path().to_path_buf(), "omp-3", 1, 2).expect("page");
+        let page =
+            Sessions::get_omp_messages_in(temp.path().to_path_buf(), "omp-3", 1, 2).expect("page");
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].content, "a1");
         assert_eq!(page[1].content, "u2");
@@ -782,7 +841,7 @@ mod tests {
         let kept = write_session(temp.path(), "-tmp-a", "20260828_omp-keep.jsonl", &entries);
         let gone = write_session(temp.path(), "-tmp-b", "20260828_omp-gone.jsonl", &entries);
 
-        delete_omp_session_in(temp.path().to_path_buf(), "omp-gone")
+        Sessions::delete_omp_session_in(temp.path().to_path_buf(), "omp-gone")
             .expect("delete should succeed");
         assert!(!gone.exists());
         assert!(kept.exists());
@@ -824,7 +883,12 @@ mod tests {
                 json!({"role": "assistant", "content": [{"type": "text", "text": "second"}], "timestamp": 2}),
             ),
         ];
-        let path = write_session(temp.path(), "-tmp-tree", "20260828_omp-tree.jsonl", &entries);
+        let path = write_session(
+            temp.path(),
+            "-tmp-tree",
+            "20260828_omp-tree.jsonl",
+            &entries,
+        );
         let transcript = parse_session_file(&path).expect("parse ok");
         assert_eq!(transcript.model.as_deref(), Some("claude-sonnet-4"));
         assert_eq!(transcript.messages.len(), 2);

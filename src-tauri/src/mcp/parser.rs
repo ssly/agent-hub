@@ -24,17 +24,21 @@ pub fn read_workspace_mcp_servers(
 }
 
 fn read_mcp_servers_from_def(def: &McpPlatformDef) -> Result<Vec<McpServer>, String> {
-    if !def.config_path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(&def.config_path).map_err(|e| e.to_string())?;
+    let content = match fs::read_to_string(&def.config_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !def.config_path.is_symlink() => {
+            return Ok(Vec::new())
+        }
+        Err(e) => return Err(format!("{}: {e}", def.config_path.display())),
+    };
     if content.trim().is_empty() {
         return Ok(Vec::new());
     }
     let servers = match def.format {
         McpFormat::Json => parse_json_servers(&content, &def.mcp_key),
         McpFormat::Toml => parse_toml_servers(&content, &def.mcp_key),
-    }?;
+    }
+    .map_err(|e| format!("{}: {e}", def.config_path.display()))?;
     Ok(servers)
 }
 
@@ -57,7 +61,7 @@ pub fn read_workspace_mcp_server(
         .ok_or_else(|| format!("Server '{}' not found", name))
 }
 
-fn parse_json_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, String> {
+pub(super) fn parse_json_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, String> {
     if content.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -65,6 +69,9 @@ fn parse_json_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, St
     // Dotted keys (e.g. ZCode's "mcp.servers") address a nested servers map.
     let mut node = &mut doc;
     for key in mcp_key.split('.') {
+        if !node.is_object() {
+            return Err(format!("Invalid JSON object for {mcp_key}"));
+        }
         node = match node.get_mut(key) {
             Some(value) => value,
             None => return Ok(Vec::new()),
@@ -72,7 +79,7 @@ fn parse_json_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, St
     }
     let servers_obj = match node.as_object_mut() {
         Some(obj) => obj,
-        None => return Ok(Vec::new()),
+        None => return Err(format!("Expected JSON object for {mcp_key}")),
     };
 
     let mut servers = Vec::new();
@@ -86,12 +93,14 @@ fn parse_json_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, St
     Ok(servers)
 }
 
-fn parse_toml_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, String> {
+pub(super) fn parse_toml_servers(content: &str, mcp_key: &str) -> Result<Vec<McpServer>, String> {
     let mut doc: toml::Value = toml::from_str(content).map_err(|e| e.to_string())?;
-    let table = match doc.get_mut(mcp_key).and_then(|v| v.as_table_mut()) {
-        Some(t) => t,
-        None => return Ok(Vec::new()),
+    let Some(value) = doc.get_mut(mcp_key) else {
+        return Ok(Vec::new());
     };
+    let table = value
+        .as_table_mut()
+        .ok_or_else(|| format!("Expected TOML table for {mcp_key}"))?;
 
     let mut servers = Vec::new();
     let keys: Vec<String> = table.keys().cloned().collect();
@@ -194,13 +203,15 @@ pub fn parse_server_config_input_with_format(
                 toml::from_str(text).map_err(|e| format!("TOML parse error: {}", e))?;
             let config = toml_to_json(&toml_val);
 
-            // Unwrap: [mcp_servers.name] -> inner config
-            if let Some(wrapped) = config
-                .get(mcp_key)
-                .and_then(|servers| servers.get(name))
-                .cloned()
-            {
-                return Ok(wrapped);
+            if let Some(servers) = config.get(mcp_key) {
+                if config.as_object().is_some_and(|o| o.len() != 1)
+                    || servers
+                        .as_object()
+                        .is_none_or(|o| o.len() != 1 || !o.contains_key(name))
+                {
+                    return Err(format!("Expected a single TOML table for {mcp_key}.{name}"));
+                }
+                return Ok(servers[name].clone());
             }
             if let Some(wrapped) = config.get(name).cloned() {
                 if config.as_object().map(|obj| obj.len()) == Some(1) {
@@ -1272,6 +1283,25 @@ command = \"b\"
             !after.contains("[mcp_servers.node]\ncommand = \"a\""),
             "node section must be gone"
         );
+    }
+
+    #[test]
+    fn reject_ambiguous_edits_and_invalid_maps() {
+        for text in [
+            "command='npx'\n[mcp_servers.demo.env]\nX='1'",
+            "[mcp_servers.other]\ncommand='npx'",
+            "[mcp_servers.demo]\ncommand='x'\n[mcp_servers.other]\ncommand='z'",
+        ] {
+            assert!(parse_server_config_input_with_format(
+                text,
+                "mcp_servers",
+                "demo",
+                McpFormat::Toml
+            )
+            .is_err());
+        }
+        assert!(parse_json_servers(r#"{"mcp":{"servers":[]}}"#, "mcp.servers").is_err());
+        assert!(parse_toml_servers("mcp_servers = 1", "mcp_servers").is_err());
     }
 
     #[test]

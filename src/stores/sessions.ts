@@ -40,7 +40,19 @@ export const useSessionsStore = defineStore('sessions', () => {
   const pageSize = 150
 
   const searchQuery = ref('')
-  const searchResults = ref<any[]>([])
+  const searchResults = ref<api.SearchGroup[]>([])
+  const searchRole = ref('')
+  const searchDays = ref(0)
+  const searchExtras = ref(false)
+  const searchNext = ref<number | null>(null)
+  const searchFailed = ref(0)
+  const searchScope = computed(() => directoryFilter.value || selectedPathFilter.value || 'all')
+  let searchRequest = 0
+  let scopeRevision = 0
+  let loadingRequest = 0
+  let listRequest = 0
+  let statsRequest = 0
+  let platformRequest = 0
   const isSearching = ref(false)
   const searchError = ref('')
 
@@ -70,14 +82,17 @@ export const useSessionsStore = defineStore('sessions', () => {
   const isStatsView = computed(() => selectedPlatformId.value === STATS_PLATFORM_ID)
 
   async function loadStats() {
+    const request = ++statsRequest
     statsLoading.value = true
     statsError.value = ''
     try {
-      stats.value = await api.getSessionStats(STATS_RANGE_DAYS[statsRange.value], directoryFilter.value)
+      const report = await api.getSessionStats(STATS_RANGE_DAYS[statsRange.value], directoryFilter.value)
+      if (request === statsRequest) stats.value = report
     } catch (e: any) {
+      if (request !== statsRequest) return
       statsError.value = e?.SyncError || e?.message || String(e)
     } finally {
-      statsLoading.value = false
+      if (request === statsRequest) statsLoading.value = false
     }
   }
 
@@ -96,13 +111,13 @@ export const useSessionsStore = defineStore('sessions', () => {
   function selectLive() {
     selectedPlatformId.value = LIVE_PLATFORM_ID
     selectedPathFilter.value = 'all'
-    searchQuery.value = ''
-    searchResults.value = []
+    resetScope()
     sessions.value = []
     sessionTotal.value = 0
     hasMore.value = false
     previewSession.value = null
     loadError.value = ''
+    loadingRequest++
     isLoading.value = false
     clearSelection()
   }
@@ -111,26 +126,43 @@ export const useSessionsStore = defineStore('sessions', () => {
   async function selectStats() {
     selectedPlatformId.value = STATS_PLATFORM_ID
     selectedPathFilter.value = 'all'
-    searchQuery.value = ''
-    searchResults.value = []
+    resetScope()
     clearSelection()
+    await withLoading(loadStats)
+  }
+
+  async function withLoading(load: () => Promise<void>) {
+    const request = ++loadingRequest
     isLoading.value = true
     try {
-      await loadStats()
+      await load()
     } finally {
-      isLoading.value = false
+      if (request === loadingRequest) isLoading.value = false
     }
   }
 
   async function refreshPlatforms(keepPathFilter = false) {
+    await withLoading(() => refreshScope(keepPathFilter))
+  }
+
+  async function refreshScope(keepPathFilter: boolean) {
     loadError.value = ''
+    const scope = scopeRevision
+    const request = ++platformRequest
     try {
-      platforms.value = await api.listSessionPlatforms(directoryFilter.value)
+      const rows = await api.listSessionPlatforms(directoryFilter.value)
+      if (request !== platformRequest) return
+      platforms.value = rows
     } catch (e: any) {
+      if (request !== platformRequest) return
       platforms.value = []
       loadError.value = e?.SyncError || e?.message || String(e)
     }
+    if (scope !== scopeRevision) return
     if (platforms.value.length === 0) {
+      const error = loadError.value
+      resetScope()
+      loadError.value = error
       if (selectedPlatformId.value !== LIVE_PLATFORM_ID) {
         selectedPlatformId.value = null
       }
@@ -143,6 +175,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     if (selectedPlatformId.value !== STATS_PLATFORM_ID && selectedPlatformId.value !== LIVE_PLATFORM_ID) {
       const exists = platforms.value.some(p => p.id === selectedPlatformId.value)
       if (!exists) {
+        resetScope()
         selectedPlatformId.value = platforms.value[0].id
       }
     }
@@ -158,6 +191,7 @@ export const useSessionsStore = defineStore('sessions', () => {
       return
     }
     await loadSessions(false)
+    if (request === platformRequest && scope === scopeRevision && searchQuery.value) await doSearch(searchQuery.value)
   }
 
   // Modal open state only — fetching lives in the shared SessionMessagesModal /
@@ -246,10 +280,12 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   async function loadSessions(append: boolean) {
     if (!selectedPlatformId.value || isLiveView.value || isStatsView.value) return
+    const request = ++listRequest
     const offset = append ? sessionOffset.value : 0
     const filter = directoryFilter.value || selectedPathFilter.value || 'all'
     try {
       const page = await api.listSessions(selectedPlatformId.value, filter, offset, pageSize)
+      if (request !== listRequest) return
       const pagePaths = Array.isArray(page?.paths) && page.paths.length > 0 ? page.paths : ['all', 'unknown']
       if (directoryFilter.value && !pagePaths.includes(directoryFilter.value)) {
         pagePaths.push(directoryFilter.value)
@@ -262,6 +298,7 @@ export const useSessionsStore = defineStore('sessions', () => {
       hasMore.value = Boolean(page?.has_more) && sessionOffset.value < sessionTotal.value
       loadError.value = ''
     } catch (e: any) {
+      if (request !== listRequest) return
       if (!append) {
         sessions.value = []
         sessionTotal.value = 0
@@ -281,15 +318,9 @@ export const useSessionsStore = defineStore('sessions', () => {
       localStorage.removeItem('ah-sessions-directory-filter')
       selectedPathFilter.value = 'all'
     }
-    searchQuery.value = ''
-    searchResults.value = []
+    resetScope()
     clearSelection()
-    isLoading.value = true
-    try {
-      await refreshPlatforms(true)
-    } finally {
-      isLoading.value = false
-    }
+    await refreshPlatforms(true)
   }
 
   async function selectPlatform(id: string) {
@@ -303,15 +334,9 @@ export const useSessionsStore = defineStore('sessions', () => {
     }
     selectedPlatformId.value = id
     selectedPathFilter.value = directoryFilter.value || 'all'
-    searchQuery.value = ''
-    searchResults.value = []
+    resetScope()
     clearSelection()
-    isLoading.value = true
-    try {
-      await loadSessions(false)
-    } finally {
-      isLoading.value = false
-    }
+    await withLoading(() => loadSessions(false))
   }
 
   // Resume modal open state (SessionResumeModal fetches the preview itself).
@@ -325,44 +350,102 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   async function changePathFilter(filter: string) {
     selectedPathFilter.value = filter
-    searchQuery.value = ''
-    searchResults.value = []
+    const previous = searchQuery.value
+    resetScope(Boolean(previous))
     clearSelection()
-    isLoading.value = true
-    try {
-      await loadSessions(false)
-    } finally {
-      isLoading.value = false
+    if (previous) void doSearch(previous)
+    await withLoading(() => loadSessions(false))
+  }
+
+  function cancelSearch() {
+    searchRequest++
+    if (isSearching.value) void api.cancelSessionSearch().catch(() => {})
+    isSearching.value = false
+  }
+
+  function clearSearch() {
+    cancelSearch()
+    searchQuery.value = ''
+    searchError.value = ''
+    searchResults.value = []
+    searchNext.value = null
+    searchFailed.value = 0
+  }
+
+  function resetScope(keepFilters = false) {
+    scopeRevision++
+    loadingMore.value = false
+    sessionTotal.value = 0
+    loadError.value = ''
+    listRequest++
+    statsRequest++
+    statsLoading.value = false
+    clearSearch()
+    sessions.value = []
+    previewSession.value = null
+    messagesModalOpen.value = false
+    resumeModalOpen.value = false
+    sessionOffset.value = 0
+    hasMore.value = false
+    if (!keepFilters) {
+      searchRole.value = ''
+      searchDays.value = 0
+      searchExtras.value = false
     }
   }
 
-  async function doSearch(query: string) {
-    searchQuery.value = query
-    // Live & Statistics views have no per-platform transcript search.
-    if (!query.trim() || !selectedPlatformId.value || isStatsView.value || isLiveView.value) {
+  async function doSearch(query: string, append = false, expand?: api.SearchGroup) {
+    const q = query.trim()
+    const platform = selectedPlatformId.value
+    if (!q || !platform || isStatsView.value || isLiveView.value) return clearSearch()
+    const request = ++searchRequest
+    const pathFilter = searchScope.value
+    const valid = () => request === searchRequest && platform === selectedPlatformId.value && pathFilter === searchScope.value
+    searchQuery.value = q
+    if (!append && !expand) {
       searchResults.value = []
-      isSearching.value = false
-      return
+      searchFailed.value = 0
+      searchNext.value = null
     }
-    isSearching.value = true
     searchError.value = ''
+    isSearching.value = true
+    const options = {
+      pathFilter, days: searchDays.value, extras: searchExtras.value,
+      role: searchRole.value === 'title' ? '' : searchRole.value,
+      titlesOnly: searchRole.value === 'title',
+      offset: append ? (searchNext.value ?? 0) : 0,
+      sessionId: expand?.session_id, hitOffset: expand?.hits.length ?? 0,
+    }
     try {
-      searchResults.value = await api.searchSessionMessages(selectedPlatformId.value, query)
+      const token = await api.cancelSessionSearch()
+      if (!valid()) return
+      const page = await api.searchSessionMessages(platform, q, options, token)
+      if (!valid()) return
+      searchFailed.value += page.failed
+      if (expand) {
+        const row = page.groups.find(group => group.session_id === expand.session_id)
+        if (row) expand.hits.push(...row.hits)
+        expand.count = row?.count ?? expand.hits.length
+      } else {
+        const seen = new Set(append ? searchResults.value.map(group => group.session_id) : [])
+        searchResults.value = append ? [...searchResults.value, ...page.groups.filter(group => !seen.has(group.session_id))] : page.groups
+        searchNext.value = page.next
+      }
     } catch (e: any) {
-      searchResults.value = []
-      searchError.value = e?.message || e?.SyncError || String(e)
+      if (valid()) searchError.value = e?.message || e?.SyncError || String(e)
     } finally {
-      isSearching.value = false
+      if (request === searchRequest) isSearching.value = false
     }
   }
 
   async function loadMore() {
     if (loadingMore.value || !hasMore.value) return
+    const scope = scopeRevision
     loadingMore.value = true
     try {
       await loadSessions(true)
     } finally {
-      loadingMore.value = false
+      if (scope === scopeRevision) loadingMore.value = false
     }
   }
 
@@ -404,12 +487,16 @@ export const useSessionsStore = defineStore('sessions', () => {
     if (!platformId || ids.length === 0) {
       return { deleted: 0, failed: [] }
     }
+    const scope = scopeRevision
     isBulkDeleting.value = true
     try {
       const result = await api.deleteSessions(platformId, ids)
       // Refresh once (not per-item). Reuse the path-filter-preserving refresh.
-      await refreshPlatforms(true)
-      clearSelection()
+      if (scope === scopeRevision) await refreshPlatforms(true)
+      if (scope === scopeRevision) {
+        clearSelection()
+        for (const failure of result.failed) selectedMap[failure.session_id] = true
+      }
       return result
     } finally {
       isBulkDeleting.value = false
@@ -438,7 +525,8 @@ export const useSessionsStore = defineStore('sessions', () => {
     messagesModalOpen, activeSession,
     previewSession, openPreview, ensurePreview,
     resumeModalOpen, resumeTarget,
-    searchQuery, searchResults, isSearching, searchError,
+    searchQuery, searchResults, isSearching, searchError, clearSearch, cancelSearch,
+    searchRole, searchDays, searchExtras, searchScope, searchNext, searchFailed,
     selectedMap, selectedCount, isBulkDeleting, isBulkExporting, isSelected,
     refreshPlatforms, loadSessions, selectPlatform, openResume,
     changePathFilter, loadMore, openMessages, doSearch,

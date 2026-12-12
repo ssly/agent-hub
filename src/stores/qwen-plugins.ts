@@ -22,20 +22,25 @@ export const useQwenPluginsStore = defineStore('qwen-plugins', () => {
   const loading = ref(false)
   const error = ref('')
 
+  let generation = 0
   async function loadPlugins() {
+    const request = ++generation
     loading.value = true
     error.value = ''
     try {
-      plugins.value = await api.getQwenPlugins()
+      const rows = await api.getQwenPlugins()
+      if (request === generation) plugins.value = rows
     } catch (e: any) {
+      if (request !== generation) return
       error.value = String(e?.message || e)
       plugins.value = []
     } finally {
-      loading.value = false
+      if (request === generation) loading.value = false
     }
   }
 
   function clear() {
+    generation++
     plugins.value = []
     error.value = ''
     loading.value = false

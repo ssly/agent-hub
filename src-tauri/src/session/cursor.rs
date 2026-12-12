@@ -1,6 +1,6 @@
-//! Cursor Agent / CLI session adapter.
+//! Grok Build IDE / legacy Cursor CLI session adapter.
 //!
-//! New Cursor agent sessions (CLI `agent` / `cursor-agent`, and the IDE
+//! Legacy Cursor sessions (CLI `cursor-agent` and the IDE
 //! agent window that shares the same protocol) live at:
 //! `~/.cursor/chats/<workspace-hash>/<sessionId>/`
 //!   - `meta.json` — title, cwd, createdAtMs / updatedAtMs
@@ -233,26 +233,26 @@ fn read_messages_from_jsonl(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
-    for line in BufReader::new(file).lines().flatten() {
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let Some(message) = parse_transcript_line(&value) else {
-            continue;
-        };
-        if matched >= offset && messages.len() < page_limit {
-            messages.push(message);
-        }
-        matched += 1;
-        if messages.len() >= page_limit && matched > offset {
-            // keep counting only if we already filled the page
+    super::jsonl::page(offset, limit, |emit| visit_file(path, emit))
+}
+
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    if let Some(path) = find_transcript(session_id) {
+        return visit_file(&path, emit);
+    }
+    for message in load_messages(session_id)? {
+        if emit(message)? {
+            break;
         }
     }
-    Ok(messages)
+    Ok(())
+}
+
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    super::jsonl::visit(path, parse_transcript_line, emit)
 }
 
 fn read_prompt_history(dir: &Path) -> Vec<SessionMessage> {
@@ -278,7 +278,7 @@ fn load_messages(session_id: &str) -> Result<Vec<SessionMessage>, String> {
         return read_messages_from_jsonl(&path, 0, usize::MAX);
     }
     let file = find_session_file(session_id)
-        .ok_or_else(|| format!("Cursor session not found for id: {session_id}"))?;
+        .ok_or_else(|| format!("Grok Build IDE session not found for id: {session_id}"))?;
     Ok(read_prompt_history(&file.dir))
 }
 
@@ -295,8 +295,7 @@ pub fn get_cursor_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let messages = load_messages(session_id)?;
-    Ok(messages.into_iter().skip(offset).take(limit.max(1)).collect())
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn last_cursor_messages(
@@ -312,36 +311,12 @@ pub fn last_cursor_messages(
     Ok((last_user, last_assistant))
 }
 
-pub fn search_cursor_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions = collect_cursor_sessions()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(messages) = load_messages(&session.id) else {
-            continue;
-        };
-        for message in messages {
-            if message.matches_query(query_lower) {
-                results.push(crate::session::SessionSearchResult {
-                    session_id: session.id.clone(),
-                    session_title: session.title.clone(),
-                    project_path: session.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message,
-                });
-            }
-        }
-    }
-    Ok(results)
-}
-
 pub fn delete_cursor_session(session_id: &str) -> Result<(), String> {
     let file = find_session_file(session_id)
-        .ok_or_else(|| format!("Cursor session not found for id: {session_id}"))?;
+        .ok_or_else(|| format!("Grok Build IDE session not found for id: {session_id}"))?;
     fs::remove_dir_all(&file.dir).map_err(|err| {
         format!(
-            "Failed to delete Cursor session {}: {err}",
+            "Failed to delete Grok Build IDE session {}: {err}",
             file.dir.display()
         )
     })?;

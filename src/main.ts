@@ -1,8 +1,6 @@
-import { createApp } from 'vue'
+import { createApp, defineAsyncComponent } from 'vue'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import App from './App.vue'
-import CodexTrayView from './components/tray/CodexTrayView.vue'
 import { vAutoResize } from './directives/auto-resize'
 import { vTooltip } from './directives/tooltip'
 import { platform } from './lib/utils'
@@ -32,7 +30,9 @@ if (isTrayView) {
   document.documentElement.setAttribute('data-view', 'codex-usage')
 }
 
-const rootComponent = isTrayView ? CodexTrayView : App
+const rootComponent = isTrayView
+  ? defineAsyncComponent(() => import('./components/tray/CodexTrayView.vue'))
+  : defineAsyncComponent(() => import('./App.vue'))
 const app = createApp(rootComponent)
 app.use(createPinia())
 app.use(i18n)

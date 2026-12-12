@@ -4,7 +4,7 @@ Agent Hub 的项目上下文文档，供 AI Agent 和开发者快速了解项目
 
 ## 项目概述
 
-Agent Hub 是一个基于 Tauri 2.x 的桌面应用，用于统一管理本地多个 AI Agent 平台的插件（Skill、MCP Server、Claude Code 原生插件）、会话和账号。当前版本 **0.32.1**。
+Agent Hub 是一个基于 Tauri 2.x 的桌面应用，用于统一管理本地多个 AI Agent 平台的插件（Skill、MCP Server、Claude Code 原生插件）、会话和账号。当前版本 **0.33.0**。
 
 ## 架构
 
@@ -69,7 +69,7 @@ src-tauri/src/
   trash.rs                # 回收站
   paths.rs                # 跨平台路径公共库：join_relative 分段拼接、home_dir、replace_file（屏蔽 Windows/Mac 差异）
   platform/               # 平台发现和注册
-    registry.rs           # 内置平台定义（14 个平台，顺序即侧边栏顺序）
+    registry.rs           # 内置平台定义（15 个平台，顺序即侧边栏顺序）
     discovery.rs          # 自动发现 + 自定义平台
   skill/                  # Skill 模型、解析、扫描
   sync/                   # Skill 同步服务（软链接 / 复制文件，支持 Windows Junction 免提权）
@@ -90,7 +90,7 @@ src-tauri/src/
     zcode.rs              # ZCode 会话适配（列表读 ~/.zcode/v2/tasks-index.sqlite 过滤 deleted=0 AND cli_deleted=0，标题优先 cli_title；消息读 ~/.zcode/cli/db/db.sqlite message+part 含 reasoning 思考链；Electron 桌面应用，不支持终端恢复）
     workbuddy.rs          # WorkBuddy 会话适配（列表读 ~/.workbuddy/workbuddy.db 过滤 deleted_at IS NULL AND transport='local'，消息读 ~/.workbuddy/projects/*/*.jsonl v5.11 reasoning/message 格式；恢复 `codebuddy -r <id>`）
     dsh.rs                # DeepSeek Harness 会话适配（~/.dsh/sessions/<项目>/<sessionId>/session.v4.jsonl.zstd：zstd 拼接帧容器，首行 session 头 + 事件信封行 + session/title；标题/统计读 storages/session_projcache/sessions/<id>.json v7；删除同步清理 workspace.json 与 projcache；无终端恢复命令）
-    omp.rs                # Oh My Pi 会话适配（JSONL 全量节点 id/parentId 树结构，恢复 `omp -r <id>`）
+    omp.rs                # Pi 与 Oh My Pi 会话适配（JSONL 全量节点 id/parentId 树结构，恢复 `omp -r <id>`）
     opencode.rs           # OpenCode 会话适配（~/.local/share/opencode/opencode.db v2 表 session_v2 + session_message，过滤 parent_id IS NULL，NULL 标题回退首条 user 消息；恢复 `opencode -s <id>`）
   session_monitor/        # 实时会话监听（聚合入 Sessions 视图：实时动态、单 Agent 置顶条与右上角 Hook 胶囊，以及托盘窗格）
     capture.rs            # Hook 事件捕获：--agent-hub-{codex,claude,cursor,grok,kimi,qwen,zcode,workbuddy,antigravity,kiro,omp}-hook stdin → inbox 文件
@@ -140,18 +140,20 @@ npm run version [-- <ver>] # 从 git tag 同步版本号
 
 插件工作区按 Agent 聚合 Skill、MCP Server 与 Claude Code 原生插件，支持全局用户目录和项目目录两种范围。项目范围用于查看仓库内配置，当前保持只读；Claude Code 用户范围原生插件支持启用/停用。
 
-平台顺序（`platform/registry.rs` 定义顺序即侧边栏顺序，会话/监听/账号子集保持同一相对顺序）：Codex → Claude Code → Cursor → Antigravity → Grok Build → Kimi Code → Qwen Code → ZCode → WorkBuddy → Kiro → DeepSeek Harness → Oh My Pi → OpenCode。关键约定：
+平台顺序（`platform/registry.rs` 定义顺序即侧边栏顺序，会话/监听/账号子集保持同一相对顺序）：Codex → Claude Code → Grok Build IDE → Antigravity → Grok Build TUI → Kimi Code → Qwen Code → ZCode → WorkBuddy → Kiro → DeepSeek Harness → Pi → Oh My Pi → OpenCode。关键约定：
 
-- **Codex**：官方用户级 skills 目录为 `~/.agents/skills`（项目级 `.agents/skills`）。Codex 拥有完整的技能与 MCP 管理工作区；头部展示兼容读取此目录技能的外部 Agent 胶囊列表（Cursor、Antigravity、Grok Build、Kimi Code、Qwen Code、ZCode、DeepSeek Harness、OpenCode）。
+- **Codex**：官方用户级 skills 目录为 `~/.agents/skills`（项目级 `.agents/skills`）。Codex 拥有完整的技能与 MCP 管理工作区；头部展示兼容读取此目录技能的外部 Agent 胶囊列表（Grok Build IDE、Antigravity、Grok Build TUI、Kimi Code、Qwen Code、ZCode、DeepSeek Harness、Pi、OpenCode）。
 - **外部技能兼容标记**：各 Agent 官方支持读取外部技能目录时，在技能卡片标题栏展示明确的外部 Agent 直达胶囊（如 OpenCode 同时展示 Codex 与 Claude Code，Oh My Pi 展示 Claude Code，Cursor/Grok/Kimi/Qwen/ZCode/DSH/Antigravity 展示 Codex），点击平滑跳转至对应 Agent 工作区。
 - **全局插件搜索**：侧边栏搜索框同时覆盖各平台的 Skill 与 MCP Server；侧边栏实时在各 Agent 名字后显示匹配计数 Badge，无命中的 Agent 适度弱化置灰；右侧在原生 Agent 工作区就地过滤展示，并在无结果时自动切换聚焦到首个命中平台；进入技能详情后返回完整保持搜索词与过滤上下文。
 - **Antigravity**（agy CLI / Antigravity 2.0）：共享 `~/.gemini/config/`（skills + mcp_config.json + plugins）；项目级为 `.agents/skills`、`.agents/mcp_config.json`（`workspace_skill_dir` 有特判，不走镜像）。
-- **Grok Build / Kimi Code / Antigravity / Codex 的插件体系**只在前端小字标注（`plugin.notes.*` i18n key），不管理；Claude Code 是唯一可启停管理的插件体系；ZCode 插件市场为只读列表（见下条）。
+- **Grok Build IDE（原 Cursor）与 Grok Build TUI** 保留两个入口。IDE 沿用 `cursor` 和 `~/.cursor`，旧会话用 `cursor-agent --resume=<id>`。TUI 沿用插件 id `grok-build`、会话与监听 id `grok` 及 `~/.grok`，恢复用 `grok --resume <id>`。新版 `agent` 可能指向 TUI。
+- **Grok Build TUI / Kimi Code / Antigravity / Codex 的插件体系**只在前端小字标注（`plugin.notes.*` i18n key），不管理；Claude Code 是唯一可启停管理的插件体系；ZCode 插件市场为只读列表（见下条）。
 - **ZCode**（智谱 Z.ai 官方编程工具）：skills 为 `~/.zcode/skills`（项目级 `.zcode/skills`）并同时读 Shared；MCP 在 `~/.zcode/cli/config.json` 的 `mcp.servers`（嵌套 map，server schema 严格——未知键会被 ZCode 整个丢弃，读写必须经 serde_json::Value 保留未知字段；禁用写 `"enabled": false`）。插件为 Claude Code 风格的市场制，**只读列表**（`get_zcode_plugins`，`zcode_plugin.rs`）：`~/.zcode/cli/plugins/marketplaces/<id>/marketplace.json` 登记插件（`plugins[].cachePath` 为准，登记 version 可能与缓存目录不一致），实体在 `cache/<市场>/<插件>/<版本>/`（manifest 优先 `.zcode-plugin/plugin.json`，回退 `.claude-plugin/plugin.json`）；`installed` 按 `data/<plugin>@<marketplace>/` 目录存在性判定（**推测语义**，官方文档只说启停状态在 config.json 的 plugins 键、本机未见，未证实），不做启停，UI 小字引导去 ZCode 设置操作。
 - **WorkBuddy**（腾讯官方 AI 编码助手，id `workbuddy`）：skills 为 `~/.workbuddy/skills`（项目级 `.workbuddy/skills`），官方不支持读取 Shared 目录（.agents/skills）；MCP 在 `~/.workbuddy/mcp.json` 顶层 `mcpServers`（JSON 格式，支持读写管理与启用/禁用）。会话扫描 `~/.workbuddy/sessions`、`~/.workbuddy/projects` 及 `~/.codebuddy/sessions` 下的 JSONL 格式会话，支持消息查看与终端恢复（`codebuddy -r <id>` 或 `workbuddy -r <id>`）；实时监听通过注入 `~/.workbuddy/settings.json` 的 `hooks`（`--agent-hub-workbuddy-hook`）。
 - 各平台的小字标注（notes）全部在前端 i18n（`plugin.notes.<platform-id>`），后端不透传。
 - **Qwen Code**（阿里通义千问编程工具，id `qwen`）：skills 为 `~/.qwen/skills`（项目级 `.qwen/skills`，走默认镜像无特判）；MCP 在 `~/.qwen/settings.json` 顶层 `mcpServers`（JSON，Gemini 风格；settings.json 还承载 hooks/auth 等其他配置，读写走 parser.rs 的外科式 JSON 路径保留未知字段）。扩展为**只读列表**（`get_qwen_plugins`，`qwen_plugin.rs`）：扫 `~/.qwen/extensions/<name>/qwen-extension.json`，统计 mcpServers 键数与 commands/skills/agents 数组长度；启停状态持久化位置未确认，不做启停。会话浏览与会话监听（hooks）已接入，见下文对应章节；账号切换不接入（无多账号概念、无远端用量接口，CLI `/stats` 仅为本地聚合）。
 - **DeepSeek Harness**（dsh CLI / 浏览器界面，id `dsh`）：skills 为 `~/.dsh/skills`（项目级 `.dsh/skills`；同时读 Shared `~/.agents/skills`）。Skill 布局除 SKILL.md 目录外还支持**扁平单文件 Markdown**（`*.md` 直接放 skills 根，frontmatter name 缺省用文件名），扫描器对 dsh 平台启用 `scan_skills_ext(allow_flat_md=true)`。MCP 是 profile 的 cordis 插件实例（`~/.dsh/profiles/<profile>/cordis.patch.yml` 中 `name: '@deepseek-ai/dsh-mcp-client'` 条目，`serverName` 即服务器名，配置含 transport/command/args/url/env），**只读列表**（`McpFormat::DshCordisPatch`），增删改后端一律拒绝，UI 小字引导用 `dsh plugin`。插件体系即 profile 本身（`dsh plugin add`，基于 Koishi/Cordis），Plugins 页不管理；会话监听是例外——在 Sessions 对应页右上角状态胶囊一键安装观察型插件 `agent-hub-dsh-monitor`（见 session_monitor）。
+- **Pi**（id `pi`）：全局技能在 `~/.pi/agent/skills`，项目技能在 `.pi/skills`，兼容 `.agents/skills`。会话位于 `~/.pi/agent/sessions`，与 Oh My Pi 复用 JSONL 树解析，支持 `session_info.name`，恢复用 `pi --session <id>`。监听扩展 `~/.pi/agent/extensions/agent-hub-pi-monitor.ts` 在 `agent_settled` 结算。
 - **Oh My Pi**（omp，Can Bölük 对 Mario Zechner 的 Pi 的编码向分叉，id `omp`）：skills 为 `~/.omp/agent/skills`（项目级 `.omp/skills`，`workspace_skill_dir` 特判去掉 agent 段）；omp 还会自行发现 Claude/Cursor 等目录的 skills，Agent Hub 只管理 `~/.omp` 自己的文件。MCP 在 `~/.omp/agent/mcp.json`（标准 `mcpServers` map，`McpFormat::Json` 读写）。会话为 JSONL 树（256 字节 title 槽 + `type:"session"` 头 + 带 `id`/`parentId` 的 entry 树；leaf 由文件末 entry 派生，列表/消息只取 active branch，标题优先 title 槽）；扫描 `~/.omp/agent/sessions/<encoded-cwd>/<ts>_<id>.jsonl`，兼容 17.2.5–17.2.8 的 hashed bucket 目录名；恢复 `omp -r <id>`。账号切换/用量不接入（无配额接口）。
 - **OpenCode**（SST / anomaly innovations 的开源 AI 编码助手，id `opencode`）：skills 为 `~/.config/opencode/skills`（项目级 `.opencode/skills`，`workspace_skill_dir` 特判去掉 config 段），并同时原生支持读取 Shared（`~/.agents/skills`）；MCP 在 `~/.config/opencode/opencode.json` 的顶层 `"mcp"` 对象（JSON 格式，支持读写管理，模板为 local/remote 模式）。会话读 `~/.local/share/opencode/opencode.db`（SQLite 3，解析 part.data 提取 text 与 reasoning 思考链；支持会话查看与终端恢复 `opencode -s <id>`）。实时监听通过官方插件系统（`~/.config/opencode/plugins/agent-hub-opencode-monitor/`）实现零副作用生命周期事件捕获。账号切换/用量不接入。
 
@@ -181,8 +183,8 @@ Skill 复制（`sync/service.rs`）支持“复制文件（推荐）”与“创
 
 - **Codex**：向 `~/.codex/hooks.json` 注入 command Hook（`UserPromptSubmit`、`Stop`、`PermissionRequest`、`Interrupt`），调用自身二进制 `--agent-hub-codex-hook` 把 stdin JSON 原子写入 `~/.agent-hub/session-monitor/inbox/`。注意 Codex 有 Hook 信任门：用户级 hooks.json 的 handler 只有在 `~/.codex/config.toml` 的 `hooks.state."<hooks.json路径>:<event>:<组>:<序号>"` 里留下 `trusted_hash` 才会执行（TUI 启动审查 / 桌面端设置 → 钩子 里确认）；安装后未信任时 Hook 静默不触发，`get_hook_status` 会检测全部 4 个事件并在 `issue` 中提示。**Windows**：Codex 不是直接 spawn hook 命令，而是经**会话 shell** 执行，因此 Windows 上 Codex 的 hook 命令必须带 `cmd /c` 前缀（`cmd /c "<shim>" --arg`，见 `hooks.rs::windows_hook_command`）。来源标记约定：监听行按 Hook originator（`CODEX_INTERNAL_ORIGINATOR_OVERRIDE` 含 desktop/chatgpt）标记为 "ChatGPT 客户端"；会话浏览按 `threads.source` 列映射，从 `thread_history_1.sqlite` 的 `thread_items` 表读取消息。
 - **Claude Code**：同一机制，写入 `~/.claude/settings.json` 的 `hooks` 字段（热加载无需重启），Hook 参数为 `--agent-hub-claude-hook`。capture 有来源校验：Claude 载荷必须是 snake_case（`hook_event_name`），纯 camelCase 载荷直接丢弃——因为 Grok CLI 会兼容执行 `~/.claude/settings.json` 里的 hook 并喂自己的 camelCase 载荷（实测），不拦截的话一次 Grok 运行会在 Claude 监听里种出幻影会话。
-- **Grok Build**：官方支持 hooks（`~/.grok/hooks/*.json` 全局免信任门，新会话生效），Agent Hub 使用独立受管文件 `~/.grok/hooks/agent-hub.json`，Hook 参数 `--agent-hub-grok-hook`。Grok 1.0+ 注册 5 个事件：`UserPromptSubmit`、`Stop`、`StopFailure`、`Notification`（matcher `permission_prompt`，黄灯）、`StopCancelled`（拒绝审批/中断，归一化为 Interrupted）。Grok 1.0+ 在子 agent 载荷上直接携带 `subagentType` 字段（capture 直接按该字段过滤，不再注册 `SubagentStart`/`SubagentStop`），并在同一对话轮次下携带 `promptId`（`resolve_turn_id` 兼容识别），会话关闭则同时识别 `reason: "shutdown" | "channel_closed"`。**Windows** 无空格时写裸路径（`cmd /C` 下避免双重转义）。
-- **Cursor**：官方 hooks（`~/.cursor/hooks.json`，IDE 与 CLI 共用；CLI 需 ≥2026-01-16 才有生命周期事件），注册 `beforeSubmitPrompt` + `stop`（载荷带 `status: completed|aborted|error`，分别对应正常完成/Interrupted/StopFailure）。会话关联用 `conversation_id`，轮次关联用 `generation_id`；capture 要求载荷含 `conversation_id`。
+- **Grok Build TUI**：官方支持 hooks（`~/.grok/hooks/*.json` 全局免信任门，新会话生效），Agent Hub 使用独立受管文件 `~/.grok/hooks/agent-hub.json`，Hook 参数 `--agent-hub-grok-hook`。Grok 1.0+ 注册 5 个事件：`UserPromptSubmit`、`Stop`、`StopFailure`、`Notification`（matcher `permission_prompt`，黄灯）、`StopCancelled`（拒绝审批/中断，归一化为 Interrupted）。Grok 1.0+ 在子 agent 载荷上直接携带 `subagentType` 字段（capture 直接按该字段过滤，不再注册 `SubagentStart`/`SubagentStop`），并在同一对话轮次下携带 `promptId`（`resolve_turn_id` 兼容识别），会话关闭则同时识别 `reason: "shutdown" | "channel_closed"`。**Windows** 无空格时写裸路径（`cmd /C` 下避免双重转义）。
+- **Grok Build IDE（原 Cursor）**：官方 hooks（`~/.cursor/hooks.json`，IDE 与旧版 Cursor CLI 共用；旧版 CLI 需 ≥2026-01-16 才有生命周期事件），注册 `beforeSubmitPrompt` + `stop`（载荷带 `status: completed|aborted|error`，分别对应正常完成/Interrupted/StopFailure）。会话关联用 `conversation_id`，轮次关联用 `generation_id`；capture 要求载荷含 `conversation_id`。
 - **Kimi Code**：官方支持 hooks（`~/.kimi-code/config.toml` 的 `[[hooks]]` 表，新会话生效），Hook 参数 `--agent-hub-kimi-hook`。注册八个事件：`UserPromptSubmit`、`Stop`、`Interrupt`、`StopFailure`、`SubagentStart`、`SubagentStop`、`PermissionRequest` + `PermissionResult`。capture 用标记文件过滤子 agent `Stop`。
 - **Qwen Code**：官方 hooks（`~/.qwen/settings.json` 顶层 `hooks` 键），Hook 参数 `--agent-hub-qwen-hook`。注册 `UserPromptSubmit` + `Stop` + `StopFailure` + `PermissionRequest`（`timeout` 单位毫秒，`10000`）。
 - **Kiro**：V3 独立全局 hook（`~/.kiro/hooks/agent-hub.json`，`version: "v1"`，触发器 `UserPromptSubmit` + `Stop`），Hook 参数 `--agent-hub-kiro-hook`，command stdout 必须为空（Kiro 会把 stdout 注入上下文）。

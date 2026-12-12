@@ -32,132 +32,213 @@ impl std::fmt::Display for SyncError {
     }
 }
 
-fn target_dir(source: &Skill, target_platform: &Platform) -> std::path::PathBuf {
-    if source.folder.is_empty() {
-        target_platform.skill_dir.join(&source.name)
-    } else {
-        target_platform
-            .skill_dir
-            .join(&source.folder)
-            .join(&source.name)
+impl From<std::io::Error> for SyncError {
+    fn from(error: std::io::Error) -> Self {
+        Self::IoError(error.to_string())
     }
 }
 
-fn ensure_parent(dir: &Path) -> Result<(), SyncError> {
-    if let Some(parent) = dir.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| SyncError::IoError(e.to_string()))?;
-        }
-    }
-    Ok(())
+fn invalid(reason: &str) -> SyncError {
+    SyncError::IoError(reason.to_owned())
 }
 
-pub fn sync_skill(
-    source: &Skill,
-    target_platform: &Platform,
-    mode: SyncMode,
-) -> Result<(), SyncError> {
-    let target_dir = target_dir(source, target_platform);
-    if target_dir.symlink_metadata().is_ok() {
-        return Err(SyncError::TargetExists(target_dir.display().to_string()));
-    }
-    ensure_parent(&target_dir)?;
-
-    // Resolve the canonical source (源头): if source is already a symlink or junction,
-    // trace through to the physical origin folder so we link/copy directly from the origin.
-    let canonical_source = source
-        .path
-        .canonicalize()
-        .unwrap_or_else(|_| source.path.clone());
-    let canonical_source = crate::paths::clean_canonical_path(&canonical_source);
-
-    match mode {
-        SyncMode::Symlink => {
-            crate::paths::create_symlink_auto(&canonical_source, &target_dir)
-                .map_err(|e| SyncError::IoError(format!("symlink failed: {}", e)))?;
-        }
-        SyncMode::Copy => {
-            copy_dir_recursive(&canonical_source, &target_dir)?;
-        }
-    }
-    Ok(())
+pub fn sync_skill(source: &Skill, platform: &Platform, mode: SyncMode) -> Result<(), SyncError> {
+    install(source, platform, mode, false)
 }
 
 pub fn sync_overwrite(
     source: &Skill,
-    target_platform: &Platform,
+    platform: &Platform,
     mode: SyncMode,
 ) -> Result<(), SyncError> {
-    let target_dir = target_dir(source, target_platform);
-    ensure_parent(&target_dir)?;
+    install(source, platform, mode, true)
+}
 
-    if target_dir.symlink_metadata().is_ok() {
-        if target_dir.is_symlink() {
-            crate::paths::remove_dir_link(&target_dir)
-                .map_err(|e| SyncError::IoError(e.to_string()))?;
-        } else if target_dir.is_dir() {
-            fs::remove_dir_all(&target_dir).map_err(|e| SyncError::IoError(e.to_string()))?;
-        } else {
-            fs::remove_file(&target_dir).map_err(|e| SyncError::IoError(e.to_string()))?;
+// Compare only when a physical copy is already present. The common list
+// and search paths do not read attachment contents or compute hashes.
+fn identical_copy(origin: &Path, target: &Path, flat: bool) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+        if a.metadata()?.len() != b.metadata()?.len() {
+            return Ok(false);
+        }
+        let mut a = BufReader::new(fs::File::open(a)?);
+        let mut b = BufReader::new(fs::File::open(b)?);
+        loop {
+            let left = a.fill_buf()?;
+            let right = b.fill_buf()?;
+            let n = left.len().min(right.len());
+            if n == 0 {
+                return Ok(left.is_empty() && right.is_empty());
+            }
+            if left[..n] != right[..n] {
+                return Ok(false);
+            }
+            a.consume(n);
+            b.consume(n);
         }
     }
+    if !target.is_dir() || crate::paths::is_directory_link(target) {
+        return Ok(false);
+    }
+    if flat {
+        let file = target.join("SKILL.md");
+        return Ok(fs::read_dir(target)?.count() == 1
+            && !file.is_symlink()
+            && file.is_file()
+            && same_file(origin, &file)?);
+    }
+    let entries = |root: &Path| walkdir::WalkDir::new(root).sort_by_file_name().into_iter();
+    let mut other = entries(target);
+    for item in entries(origin) {
+        let a = item?;
+        let Some(b) = other.next() else {
+            return Ok(false);
+        };
+        let b = b?;
+        if a.depth() == 0 {
+            continue;
+        }
+        if a.file_name() != b.file_name()
+            || a.depth() != b.depth()
+            || a.file_type() != b.file_type()
+            || a.file_type().is_symlink()
+            || (!a.file_type().is_dir()
+                && (!a.file_type().is_file() || !same_file(a.path(), b.path())?))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(other.next().is_none())
+}
 
-    // Resolve canonical source and execute sync
-    let canonical_source = source
-        .path
-        .canonicalize()
-        .unwrap_or_else(|_| source.path.clone());
-    let canonical_source = crate::paths::clean_canonical_path(&canonical_source);
-
+fn install(
+    source: &Skill,
+    platform: &Platform,
+    mode: SyncMode,
+    overwrite: bool,
+) -> Result<(), SyncError> {
+    use std::path::Component;
+    let name = &source.name;
+    if name.trim().is_empty()
+        || name.contains(['/', '\\', ':'])
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
+    {
+        return Err(invalid("Invalid skill name"));
+    }
+    let origin = source.path.canonicalize()?;
+    let flat = origin.is_file();
+    if flat && mode == SyncMode::Symlink {
+        return Err(invalid("Single-file skills require copy mode"));
+    }
+    if !flat && !origin.join("SKILL.md").is_file() {
+        return Err(invalid("Source SKILL.md is missing"));
+    }
+    fs::create_dir_all(&platform.skill_dir)?;
+    let root = platform.skill_dir.canonicalize()?;
+    let mut parent = root.clone();
+    for component in Path::new(&source.folder).components() {
+        let Component::Normal(part) = component else {
+            return Err(invalid("Invalid skill folder"));
+        };
+        if parent.starts_with(&origin) || parent.join("SKILL.md").exists() {
+            return Err(invalid("Cannot install inside another skill"));
+        }
+        parent.push(part);
+        if !parent.try_exists()? {
+            fs::create_dir(&parent)?;
+        }
+        parent = parent.canonicalize()?;
+        if !parent.starts_with(&root) {
+            return Err(invalid("Skill folder outside target root"));
+        }
+    }
+    if parent.join("SKILL.md").exists() {
+        return Err(invalid("Cannot install inside another skill"));
+    }
+    let target = parent.join(name);
+    // A manifest may declare a name unrelated to the directory name. Never
+    // silently create a duplicate or choose among several physical entries.
+    for item in platform
+        .skills
+        .iter()
+        .filter(|s| s.name == *name && s.folder == source.folder)
+    {
+        if item.path.canonicalize().is_ok_and(|p| p == origin) {
+            return Ok(());
+        }
+        if item.path.file_name() != target.file_name() && item.path.symlink_metadata().is_ok() {
+            return Err(invalid(
+                "A skill with this name uses a different path on the target",
+            ));
+        }
+    }
+    if parent.starts_with(&origin) || origin.starts_with(&target) && origin != target {
+        return Err(invalid("Overlapping skill paths"));
+    }
+    let exists = match target.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if exists {
+        if let Ok(resolved) = target.canonicalize() {
+            if resolved == origin {
+                return Ok(());
+            }
+            if origin.starts_with(&resolved) || resolved.starts_with(&origin) {
+                return Err(invalid("Overlapping skill paths"));
+            }
+        }
+        if mode == SyncMode::Copy && identical_copy(&origin, &target, flat).unwrap_or(false) {
+            return Ok(());
+        }
+        if !overwrite {
+            return Err(SyncError::TargetExists(target.display().to_string()));
+        }
+        if !crate::paths::is_directory_link(&target) && !target.join("SKILL.md").is_file() {
+            return Err(invalid(
+                "Refusing to replace an unrelated file or directory",
+            ));
+        }
+    }
+    // Stage alongside the destination, so the final rename never crosses volumes.
+    let staging = tempfile::tempdir_in(&parent)?;
+    let ready = staging.path().join("new");
     match mode {
         SyncMode::Symlink => {
-            crate::paths::create_symlink_auto(&canonical_source, &target_dir)
-                .map_err(|e| SyncError::IoError(format!("symlink failed: {}", e)))?;
+            crate::paths::create_dir_link(&crate::paths::clean_canonical_path(&origin), &ready)?
+        }
+        SyncMode::Copy if flat => {
+            fs::create_dir(&ready)?;
+            fs::copy(&origin, ready.join("SKILL.md"))?;
         }
         SyncMode::Copy => {
-            copy_dir_recursive(&canonical_source, &target_dir)?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), SyncError> {
-    let resolved_source = std::path::Path::canonicalize(source)
-        .map_err(|e| SyncError::IoError(format!("Failed to resolve path: {}", e)))?;
-    let resolved_source = crate::paths::clean_canonical_path(&resolved_source);
-
-    if resolved_source.is_file() {
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| SyncError::IoError(e.to_string()))?;
-        }
-        fs::copy(&resolved_source, target).map_err(|e| SyncError::IoError(e.to_string()))?;
-        return Ok(());
-    }
-
-    copy_dir_all(&resolved_source, target).map_err(|e| SyncError::IoError(e.to_string()))
-}
-
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_all(&from, &to)?;
-        } else if file_type.is_symlink() {
-            // Dereference internal symlinks so the copy is an independent physical replica
-            let canonical = from.canonicalize().unwrap_or_else(|_| from.clone());
-            if canonical.is_dir() {
-                copy_dir_all(&canonical, &to)?;
-            } else if canonical.is_file() {
-                fs::copy(&canonical, &to)?;
+            for entry in walkdir::WalkDir::new(&origin).follow_links(true) {
+                let entry = entry.map_err(|e| invalid(&e.to_string()))?;
+                let path = entry.path();
+                if entry.path_is_symlink() && !path.canonicalize()?.starts_with(&origin) {
+                    return Err(invalid("External link inside skill"));
+                }
+                let to = ready.join(
+                    path.strip_prefix(&origin)
+                        .map_err(|_| invalid("Invalid source path"))?,
+                );
+                if entry.file_type().is_dir() {
+                    fs::create_dir(&to)?;
+                } else if entry.file_type().is_file() {
+                    fs::copy(path, to)?;
+                } else {
+                    return Err(invalid("Unsupported file inside skill"));
+                }
             }
-        } else {
-            fs::copy(&from, &to)?;
         }
     }
+    fs::read_to_string(ready.join("SKILL.md"))?;
+    crate::paths::install_prepared(&ready, &target, exists)?;
     Ok(())
 }
 
@@ -329,5 +410,72 @@ mod tests {
             fs::read_to_string(origin_dir.join("SKILL.md")).unwrap(),
             "# Original Content"
         );
+    }
+
+    #[test]
+    fn reverse_overwrite_preserves_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = mock_platform("a", tmp.path().join("a"));
+        let origin = dest.skill_dir.join("demo");
+        fs::create_dir_all(&origin).unwrap();
+        fs::write(origin.join("SKILL.md"), "keep").unwrap();
+        let link = tmp.path().join("link");
+        crate::paths::create_dir_link(&origin, &link).unwrap();
+        for mode in [SyncMode::Copy, SyncMode::Symlink] {
+            sync_overwrite(&mock_skill("demo", link.clone()), &dest, mode).unwrap();
+            assert_eq!(fs::read_to_string(link.join("SKILL.md")).unwrap(), "keep");
+        }
+    }
+
+    #[test]
+    fn flat_becomes_discoverable_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = mock_platform("a", tmp.path().join("a"));
+        fs::write(tmp.path().join("daily.md"), "report").unwrap();
+        let skill = crate::skill::scan_skills_ext(tmp.path(), "dsh", true)
+            .pop()
+            .unwrap();
+        assert!(sync_skill(&skill, &dest, SyncMode::Symlink).is_err());
+        sync_skill(&skill, &dest, SyncMode::Copy).unwrap();
+        let scanned = crate::skill::scan_skills_ext(&dest.skill_dir, "a", false);
+        assert_eq!(scanned[0].content, "report");
+    }
+
+    #[test]
+    fn same_copy_is_skipped_but_extra_files_require_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = mock_platform("dest", tmp.path().join("dest"));
+        let src = tmp.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "demo").unwrap();
+        let skill = mock_skill("demo", src);
+        sync_skill(&skill, &dest, SyncMode::Copy).unwrap();
+        sync_skill(&skill, &dest, SyncMode::Copy).unwrap();
+        fs::write(dest.skill_dir.join("demo/local"), "extra").unwrap();
+        assert!(matches!(
+            sync_skill(&skill, &dest, SyncMode::Copy),
+            Err(SyncError::TargetExists(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_or_failed_copy_never_replaces_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = mock_platform("a", tmp.path().join("a"));
+        let old = dest.skill_dir.join("demo");
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir(&src).unwrap();
+        fs::write(old.join("SKILL.md"), "keep").unwrap();
+        fs::write(src.join("SKILL.md"), "new").unwrap();
+        for name in ["../x", "..", ".", "", "a/b", r"a\b"] {
+            assert!(sync_overwrite(&mock_skill(name, src.clone()), &dest, SyncMode::Copy).is_err());
+        }
+        crate::paths::create_dir_link(&src, &src.join("loop")).unwrap();
+        assert!(sync_overwrite(&mock_skill("demo", src.clone()), &dest, SyncMode::Copy).is_err());
+        assert_eq!(fs::read_to_string(old.join("SKILL.md")).unwrap(), "keep");
+        crate::paths::remove_dir_link(&src.join("loop")).unwrap();
+        sync_overwrite(&mock_skill("demo", src), &dest, SyncMode::Copy).unwrap();
+        assert_eq!(fs::read_to_string(old.join("SKILL.md")).unwrap(), "new");
     }
 }

@@ -38,9 +38,8 @@ pub fn parse_skill(skill_dir: &Path, platform_id: &str) -> Option<Skill> {
         .to_string();
 
     let (is_symlink, symlink_target) = detect_symlink_origin(skill_dir);
-    let files = list_files(skill_dir);
+    let (files, total_size) = list_files(skill_dir);
     let modified_at = fs::metadata(skill_dir).ok().and_then(|m| m.modified().ok());
-    let total_size = calc_total_size(skill_dir);
 
     Some(Skill {
         name,
@@ -134,29 +133,19 @@ fn parse_frontmatter(content: &str) -> (HashMap<String, serde_yaml::Value>, Stri
     (HashMap::new(), content.to_string())
 }
 
-fn list_files(dir: &Path) -> Vec<PathBuf> {
+fn list_files(dir: &Path) -> (Vec<PathBuf>, u64) {
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
+    let mut size = 0;
+    for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
         if entry.file_type().is_file() {
             if let Ok(relative) = entry.path().strip_prefix(dir) {
                 files.push(relative.to_path_buf());
+                size += entry.metadata().map(|m| m.len()).unwrap_or(0);
             }
         }
     }
     files.sort();
-    files
-}
-
-fn calc_total_size(dir: &Path) -> u64 {
-    walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.metadata().map(|m| m.len()).unwrap_or(0))
-        .sum()
+    (files, size)
 }
 
 fn detect_symlink_origin(path: &Path) -> (bool, Option<PathBuf>) {

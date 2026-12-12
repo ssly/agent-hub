@@ -25,20 +25,24 @@ export const useZCodePluginsStore = defineStore('zcode-plugins', () => {
 
   const installedCount = computed(() => plugins.value.filter(plugin => plugin.installed).length)
 
+  let generation = 0
   async function loadPlugins() {
+    const request = ++generation
     loading.value = true
     error.value = ''
     try {
       plugins.value = await api.getZCodePlugins()
     } catch (e: any) {
+      if (request !== generation) return
       error.value = String(e?.message || e)
       plugins.value = []
     } finally {
-      loading.value = false
+      if (request === generation) loading.value = false
     }
   }
 
   function clear() {
+    generation++
     plugins.value = []
     error.value = ''
     loading.value = false

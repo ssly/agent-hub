@@ -69,8 +69,12 @@ impl Config {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let content = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&config_path, content).map_err(|e| e.to_string())?;
-        Ok(())
+        let before = match std::fs::read_to_string(&config_path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        crate::paths::write_checked(&config_path, before.as_deref(), &content)
     }
 
     pub fn resolved_language(&self) -> Option<&str> {

@@ -5,12 +5,14 @@ mod cursor;
 pub(crate) mod dsh;
 mod export;
 mod grok;
+mod jsonl;
 mod kimi;
 mod kiro;
 mod models;
 mod omp;
 mod opencode;
 mod qwen;
+pub mod search;
 mod workbuddy;
 mod zcode;
 
@@ -23,8 +25,8 @@ use std::sync::{Mutex, OnceLock};
 
 pub use models::{
     AgentSessionStats, BatchDeleteFailure, BatchDeleteResult, SessionExportResult, SessionListPage,
-    SessionMessage, SessionMessageStats, SessionPlatform, SessionResumePreview,
-    SessionSearchResult, SessionStatsReport, SessionTerminalOption,
+    SessionMessage, SessionMessageStats, SessionPlatform, SessionResumePreview, SessionStatsReport,
+    SessionTerminalOption,
 };
 
 #[cfg(target_os = "windows")]
@@ -46,16 +48,17 @@ struct SessionPlatformSpec {
 const SESSION_PLATFORM_SPECS: &[SessionPlatformSpec] = &[
     SessionPlatformSpec { id: "codex", display_name: "Codex", count_sessions: codex::count_codex_sessions },
     SessionPlatformSpec { id: "claude-code", display_name: "Claude Code", count_sessions: claude::count_claude_sessions },
-    SessionPlatformSpec { id: "cursor", display_name: "Cursor", count_sessions: cursor::count_cursor_sessions },
+    SessionPlatformSpec { id: "cursor", display_name: "Grok Build IDE", count_sessions: cursor::count_cursor_sessions },
     SessionPlatformSpec { id: "antigravity", display_name: "Antigravity", count_sessions: antigravity::count_antigravity_sessions },
-    SessionPlatformSpec { id: "grok", display_name: "Grok Build", count_sessions: grok::count_grok_sessions },
+    SessionPlatformSpec { id: "grok", display_name: "Grok Build TUI", count_sessions: grok::count_grok_sessions },
     SessionPlatformSpec { id: "kimi", display_name: "Kimi Code", count_sessions: kimi::count_kimi_sessions },
     SessionPlatformSpec { id: "qwen", display_name: "Qwen Code", count_sessions: qwen::count_qwen_sessions },
     SessionPlatformSpec { id: "zcode", display_name: "ZCode", count_sessions: zcode::count_zcode_sessions },
     SessionPlatformSpec { id: "workbuddy", display_name: "WorkBuddy", count_sessions: workbuddy::count_workbuddy_sessions },
     SessionPlatformSpec { id: "kiro", display_name: "Kiro", count_sessions: kiro::count_kiro_sessions },
     SessionPlatformSpec { id: "dsh", display_name: "DeepSeek Harness", count_sessions: dsh::count_dsh_sessions },
-    SessionPlatformSpec { id: "omp", display_name: "Oh My Pi", count_sessions: omp::count_omp_sessions },
+    SessionPlatformSpec { id: "pi", display_name: "Pi", count_sessions: || omp::PI.count() },
+    SessionPlatformSpec { id: "omp", display_name: "Oh My Pi", count_sessions: || omp::OMP.count() },
     SessionPlatformSpec { id: "opencode", display_name: "OpenCode", count_sessions: opencode::count_opencode_sessions },
 ];
 
@@ -66,11 +69,15 @@ fn path_filter_value(path_filter: Option<&str>) -> Option<&str> {
         .filter(|value| !value.is_empty() && *value != PATH_FILTER_ALL)
 }
 
-pub fn list_session_platforms(path_filter: Option<&str>) -> Result<Vec<SessionPlatform>, String> {
+pub fn list_session_platforms(
+    path_filter: Option<&str>,
+    enabled: Option<&[String]>,
+) -> Result<Vec<SessionPlatform>, String> {
     let filter = path_filter_value(path_filter);
 
     let active_specs: Vec<(&SessionPlatformSpec, usize)> = SESSION_PLATFORM_SPECS
         .iter()
+        .filter(|spec| platform_enabled(spec.id, enabled))
         .filter_map(|spec| {
             let total = match (spec.count_sessions)() {
                 Ok(count) => count,
@@ -165,7 +172,8 @@ fn list_sessions_all(platform_id: &str) -> Result<Vec<models::SessionSummary>, S
         "zcode" => zcode::list_zcode_sessions_all(),
         "workbuddy" => workbuddy::list_workbuddy_sessions_all(),
         "dsh" => dsh::list_dsh_sessions_all(),
-        "omp" => omp::list_omp_sessions_all(),
+        "pi" => omp::PI.list(),
+        "omp" => omp::OMP.list(),
         "opencode" => opencode::list_opencode_sessions_all(),
         _ => Err(format!("Unsupported platform: {}", platform_id)),
     }?;
@@ -207,26 +215,18 @@ fn filter_sessions_by_path(
     sessions: Vec<models::SessionSummary>,
     path_filter: &str,
 ) -> Vec<models::SessionSummary> {
-    let filter = path_filter.trim();
-    if filter.is_empty() || filter == PATH_FILTER_ALL {
-        return sessions;
-    }
-    if filter == PATH_FILTER_UNKNOWN {
-        return sessions
-            .into_iter()
-            .filter(|session| normalize_project_path(&session.project_path).is_none())
-            .collect();
-    }
     sessions
         .into_iter()
-        .filter(|session| {
-            if let Some(p) = normalize_project_path(&session.project_path) {
-                crate::paths::paths_match(&p, filter)
-            } else {
-                false
-            }
-        })
+        .filter(|session| matches_path(&session.project_path, path_filter))
         .collect()
+}
+
+fn matches_path(path: &str, filter: &str) -> bool {
+    match filter.trim() {
+        "" | PATH_FILTER_ALL => true,
+        PATH_FILTER_UNKNOWN => normalize_project_path(path).is_none(),
+        value => crate::paths::paths_match(path, value),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -438,6 +438,7 @@ fn agent_message_stats(
 /// full (transcripts have no per-record window semantics that survive every
 /// storage format — several adapters record no usable per-message timestamp).
 pub fn session_stats_report(
+    enabled: Option<&[String]>,
     days: u32,
     path_filter: Option<&str>,
 ) -> Result<SessionStatsReport, String> {
@@ -452,6 +453,9 @@ pub fn session_stats_report(
     let mut inactive_agents = 0u32;
 
     for spec in SESSION_PLATFORM_SPECS {
+        if !platform_enabled(spec.id, enabled) {
+            continue;
+        }
         let mut sessions = match list_sessions_all(spec.id) {
             Ok(sessions) => sessions,
             Err(error) => {
@@ -666,7 +670,8 @@ fn last_session_messages(
         "qwen" => qwen::last_qwen_messages(session_id),
         "workbuddy" => workbuddy::last_workbuddy_messages(session_id),
         "dsh" => dsh::last_dsh_messages(session_id),
-        "omp" => omp::last_omp_messages(session_id),
+        "pi" => omp::PI.last(session_id),
+        "omp" => omp::OMP.last(session_id),
         "opencode" => opencode::last_opencode_messages(session_id),
         _ => Err(format!("Unsupported platform: {}", platform_id)),
     }
@@ -957,31 +962,9 @@ pub fn get_session_messages(
         "zcode" => zcode::get_zcode_messages(session_id, offset, limit),
         "workbuddy" => workbuddy::get_workbuddy_messages(session_id, offset, limit),
         "dsh" => dsh::get_dsh_messages(session_id, offset, limit),
-        "omp" => omp::get_omp_messages(session_id, offset, limit),
+        "pi" => omp::PI.messages(session_id, offset, limit),
+        "omp" => omp::OMP.messages(session_id, offset, limit),
         "opencode" => opencode::get_opencode_messages(session_id, offset, limit),
-        _ => Err(format!("Unsupported platform: {}", platform_id)),
-    }
-}
-
-pub fn search_session_messages(
-    platform_id: &str,
-    query: &str,
-) -> Result<Vec<SessionSearchResult>, String> {
-    let query_lower = query.to_lowercase();
-    match platform_id {
-        "claude-code" => claude::search_claude_messages(&query_lower),
-        "codex" => codex::search_codex_messages(&query_lower),
-        "cursor" => cursor::search_cursor_messages(&query_lower),
-        "antigravity" => antigravity::search_antigravity_messages(&query_lower),
-        "kiro" => kiro::search_kiro_messages(&query_lower),
-        "grok" => grok::search_grok_messages(&query_lower),
-        "kimi" => kimi::search_kimi_messages(&query_lower),
-        "qwen" => qwen::search_qwen_messages(&query_lower),
-        "zcode" => zcode::search_zcode_messages(&query_lower),
-        "workbuddy" => workbuddy::search_workbuddy_messages(&query_lower),
-        "dsh" => dsh::search_dsh_messages(&query_lower),
-        "omp" => omp::search_omp_messages(&query_lower),
-        "opencode" => opencode::search_opencode_messages(&query_lower),
         _ => Err(format!("Unsupported platform: {}", platform_id)),
     }
 }
@@ -999,7 +982,8 @@ pub fn delete_session(platform_id: &str, session_id: &str) -> Result<(), String>
         "zcode" => zcode::delete_zcode_session(session_id),
         "workbuddy" => workbuddy::delete_workbuddy_session(session_id),
         "dsh" => dsh::delete_dsh_session(session_id),
-        "omp" => omp::delete_omp_session(session_id),
+        "pi" => omp::PI.delete(session_id),
+        "omp" => omp::OMP.delete(session_id),
         "opencode" => opencode::delete_opencode_session(session_id),
         _ => Err(format!("Unsupported platform: {}", platform_id)),
     }
@@ -1076,7 +1060,9 @@ fn build_resume_command(platform_id: &str, session_id: &str) -> Result<String, S
         "grok" => Ok(format!("grok --resume {}", shell_quote(session_id))),
         "kimi" => Ok(format!("kimi --session {}", shell_quote(session_id))),
         "qwen" => Ok(format!("qwen --resume {}", shell_quote(session_id))),
-        "cursor" => Ok(format!("agent --resume={}", shell_quote(session_id))),
+        // "agent" now also launches the Grok Build TUI, which uses ~/.grok.
+        // Only the legacy Cursor CLI targets the ~/.cursor/chats store.
+        "cursor" => Ok(format!("cursor-agent --resume={}", shell_quote(session_id))),
         "workbuddy" => {
             let bin = if command_exists("codebuddy") {
                 "codebuddy"
@@ -1104,6 +1090,7 @@ fn build_resume_command(platform_id: &str, session_id: &str) -> Result<String, S
             "DeepSeek Harness 会话由 dsh 界面管理，没有终端恢复命令。请在 DeepSeek Harness 桌面端或运行 `dsh web` 后的会话列表里继续该会话。"
                 .to_string(),
         ),
+        "pi" => Ok(format!("pi --session {}", shell_quote(session_id))),
         "omp" => Ok(format!("omp -r {}", shell_quote(session_id))),
         "opencode" => Ok(format!("opencode -s {}", shell_quote(session_id))),
         _ => Err(format!("Unsupported platform: {}", platform_id)),
@@ -1142,7 +1129,7 @@ mod tests {
 
     #[test]
     fn pagination_advances_without_crashing() {
-        let platforms = list_session_platforms(None).expect("session platforms should list");
+        let platforms = list_session_platforms(None, None).expect("session platforms should list");
         let Some(platform) = platforms.first() else {
             return;
         };
@@ -1200,6 +1187,16 @@ mod tests {
         let page = grok::get_grok_messages(&first.id, 0, 50);
         if let Ok(messages) = page {
             assert!(messages.len() <= 50);
+        }
+    }
+
+    #[test]
+    fn pi_and_legacy_cursor_use_their_own_session_stores() {
+        for (platform, prefix) in [("pi", "pi --session "), ("cursor", "cursor-agent --resume=")] {
+            assert_eq!(
+                build_resume_command(platform, "abc").unwrap(),
+                format!("{prefix}{}", shell_quote("abc"))
+            );
         }
     }
 
@@ -1331,7 +1328,7 @@ mod tests {
 
     #[test]
     fn resume_preview_smoke_test() {
-        let platforms = list_session_platforms(None).expect("platforms should list");
+        let platforms = list_session_platforms(None, None).expect("platforms should list");
         for platform in platforms {
             let Ok(page) = list_sessions(&platform.id, PATH_FILTER_ALL, 0, 1) else {
                 continue;
@@ -1503,7 +1500,7 @@ mod tests {
     /// screen, including assistant turns straddling a page boundary.
     #[test]
     fn message_stats_match_the_panel_paging() {
-        let Ok(platforms) = list_session_platforms(None) else {
+        let Ok(platforms) = list_session_platforms(None, None) else {
             return;
         };
         for platform in platforms.iter().take(4) {
@@ -1574,7 +1571,7 @@ mod tests {
     #[test]
     fn all_installed_platforms_real_data_smoke_test() {
         println!("\n=== Checking all platforms in list_session_platforms ===");
-        let Ok(platforms) = list_session_platforms(None) else {
+        let Ok(platforms) = list_session_platforms(None, None) else {
             return;
         };
         let mut all_paths = HashSet::new();
@@ -1605,13 +1602,13 @@ mod tests {
 
         println!("\n=== Testing path filtering across discovered paths (total: {}) ===", all_paths.len());
         for path in all_paths.iter().take(5) {
-            let res = list_session_platforms(Some(path));
+            let res = list_session_platforms(Some(path), None);
             assert!(res.is_ok(), "list_session_platforms failed for path {}: {:?}", path, res.err());
         }
         if all_paths.iter().any(|p| p.contains("medkeep")) {
             println!("Found medkeep path, testing specifically...");
             for path in all_paths.iter().filter(|p| p.contains("medkeep")) {
-                let res = list_session_platforms(Some(path));
+                let res = list_session_platforms(Some(path), None);
                 assert!(res.is_ok(), "list_session_platforms failed for medkeep path {}: {:?}", path, res.err());
                 println!("  medkeep path {} succeeded: {:?}", path, res.unwrap().len());
             }
@@ -1619,3 +1616,28 @@ mod tests {
     }
 }
 
+fn platform_enabled(id: &str, enabled: Option<&[String]>) -> bool {
+    let alias = match id {
+        "grok" => "grok-build",
+        "kimi" => "kimi-code",
+        _ => id,
+    };
+    enabled.is_none_or(|ids| ids.iter().any(|entry| entry == id || entry == alias))
+}
+
+#[cfg(test)]
+mod platform_scope_tests {
+    use super::*;
+    #[test]
+    fn disabled_platforms_are_excluded_before_reading() {
+        let ids = vec!["grok-build".to_string(), "kimi-code".to_string()];
+        assert!(platform_enabled("grok", Some(&ids)));
+        assert!(platform_enabled("kimi", Some(&ids)));
+        assert!(!platform_enabled("codex", Some(&ids)));
+        assert!(list_session_platforms(None, Some(&[])).unwrap().is_empty());
+        assert!(session_stats_report(Some(&[]), 7, None)
+            .unwrap()
+            .agents
+            .is_empty());
+    }
+}

@@ -46,31 +46,6 @@ pub fn delete_zcode_session(session_id: &str) -> Result<(), String> {
     delete_zcode_session_in_db(&db_path, session_id)
 }
 
-pub fn search_zcode_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions = list_zcode_sessions_all()?;
-    let db_path = zcode_messages_db_path()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(messages) = read_zcode_messages_from_db(&db_path, &session.id, 0, usize::MAX) else {
-            continue;
-        };
-        for msg in messages {
-            if msg.content.to_lowercase().contains(query_lower) {
-                results.push(crate::session::SessionSearchResult {
-                    session_id: session.id.clone(),
-                    session_title: session.title.clone(),
-                    project_path: session.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message: msg,
-                });
-            }
-        }
-    }
-    Ok(results)
-}
-
 /// ZCode keeps its session list in `~/.zcode/v2/tasks-index.sqlite` (the same
 /// `tasks` table the Electron app's sidebar reads). Subagent transcripts
 /// (`sess_subagent_*`) live only in the messages DB and are not listed here,

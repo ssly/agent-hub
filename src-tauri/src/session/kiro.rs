@@ -24,9 +24,7 @@ pub fn get_kiro_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let sessions_root = kiro_sessions_root()?;
-    let path = find_kiro_session_jsonl_in(&sessions_root, session_id)?;
-    read_kiro_messages_from_jsonl(&path, offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn delete_kiro_session(session_id: &str) -> Result<(), String> {
@@ -559,40 +557,26 @@ fn find_kiro_session_stem(root: &Path, session_id: &str) -> Result<Option<String
     Ok(None)
 }
 
+#[cfg(test)]
 fn read_kiro_messages_from_jsonl(
     path: &Path,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
+    super::jsonl::page(offset, limit, |emit| visit_file(path, emit))
+}
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(message) = parse_kiro_message_line(&value) else {
-            continue;
-        };
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let sessions_root = kiro_sessions_root()?;
+    let path = find_kiro_session_jsonl_in(&sessions_root, session_id)?;
+    visit_file(&path, emit)
+}
 
-        if matched >= offset {
-            messages.push(message);
-            if messages.len() >= page_limit {
-                break;
-            }
-        }
-        matched += 1;
-    }
-
-    Ok(messages)
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    super::jsonl::visit(path, parse_kiro_message_line, emit)
 }
 
 fn parse_kiro_message_line(value: &Value) -> Option<SessionMessage> {
@@ -746,33 +730,6 @@ fn system_time_to_ms(time: std::time::SystemTime) -> Option<i64> {
 fn kiro_sessions_root() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
     Ok(join_relative(home, ".kiro/sessions"))
-}
-
-pub fn search_kiro_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions_root = kiro_sessions_root()?;
-    let sessions = collect_kiro_sessions_in_roots(&sessions_root)?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(path) = find_kiro_session_jsonl_in(&sessions_root, &session.id) else {
-            continue;
-        };
-        if let Ok(messages) = read_kiro_messages_from_jsonl(&path, 0, 999999) {
-            for msg in messages {
-                if msg.content.to_lowercase().contains(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
-            }
-        }
-    }
-    Ok(results)
 }
 
 #[cfg(test)]

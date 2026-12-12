@@ -115,18 +115,6 @@ impl SessionMessage {
         self.thinking = thinking.filter(|text| !text.trim().is_empty());
         self
     }
-
-    pub fn matches_query(&self, query_lower: &str) -> bool {
-        self.content.to_lowercase().contains(query_lower)
-            || self
-                .thinking
-                .as_ref()
-                .is_some_and(|thinking| thinking.to_lowercase().contains(query_lower))
-            || self
-                .system
-                .as_ref()
-                .is_some_and(|system| system.to_lowercase().contains(query_lower))
-    }
 }
 
 /// Pull official `<system-reminder>` injections out of a stored message and
@@ -235,15 +223,6 @@ pub struct SessionResumePreview {
     pub command: String,
     pub last_user_message: Option<String>,
     pub last_assistant_message: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct SessionSearchResult {
-    pub session_id: String,
-    pub session_title: String,
-    pub project_path: String,
-    pub platform_id: String,
-    pub message: SessionMessage,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

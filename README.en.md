@@ -6,7 +6,7 @@
 
 **Unified desktop app for local AI Agent platforms**
 
-Skills, MCP, sessions, live monitoring, and account usage — Codex · Claude Code · Cursor · Antigravity · Grok Build · Kimi Code · ZCode · Kiro.
+Skills, MCP, sessions, live monitoring, and account usage — Codex · Claude Code · Grok Build IDE · Antigravity · Grok Build TUI · Pi · Kimi Code · ZCode · Kiro.
 
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Tauri 2.x](https://img.shields.io/badge/Tauri-2.x-blue?logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -42,9 +42,11 @@ Run the `.exe` installer. If SmartScreen appears, choose “More info” → “
 ## Features
 
 - **Plugins** — Skills and MCP per agent; Claude native plugins can be toggled; ZCode marketplace list is read-only
-- **Sessions** — History, messages, HTML export; terminal resume for Claude / Codex / Kiro / Grok / Kimi (ZCode desktop has no terminal resume)
+- **Sessions** — History, messages, HTML export; terminal resume for Claude / Codex / Kiro / Grok Build TUI / Pi / Kimi (ZCode desktop has no terminal resume)
+- **Plugin search and bulk actions** — Find skills, MCP servers, Claude Code plugins, ZCode marketplace items and Qwen extensions. Copy or move multiple skills to Trash. Project scope is read-only. MCP previews mask arguments and credentials. Restore an MCP server under a new name to keep both versions.
+- **Session search** — Search the selected agent and project path by prompt, AI reply, session details or recent activity. Include reasoning and system content on demand. Results are grouped by session. Open a snippet to see the matching message in context and load the full transcript as needed.
 - **Monitor** — Live running / ended sessions via Hooks, with install/uninstall diff preview
-- **Accounts** — Usage for Codex / Claude / Grok / Kimi; Claude supports custom tokens and official OAuth switch
+- **Accounts** — Usage for Codex / Claude / Kiro / DeepSeek; Claude supports custom tokens and official OAuth switch
 - **Tray panel** — Usage rings + mini monitor; pin, opacity, and visibility options
 - **Other** — Auto-update, bilingual UI, light/dark themes, custom platforms
 
@@ -56,16 +58,17 @@ Run the `.exe` installer. If SmartScreen appears, choose “More info” → “
 |-------|:------:|:---:|:--------:|:-------:|:--------:|
 | Codex | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Claude Code | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Cursor | ✓ | ✓ | — | ✓ | — |
+| Grok Build IDE | ✓ | ✓ | ✓ | ✓ | — |
 | Antigravity | ✓ | ✓ | ✓ | ✓ | — |
-| Grok Build | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Grok Build TUI | ✓ | ✓ | ✓ | ✓ | — |
 | Kimi Code | ✓ | ✓ | ✓ | ✓ | ✓ |
 | ZCode | ✓ | ✓ | ✓ | ✓ | — |
 | Kiro | ✓ | ✓ | ✓ | ✓ | — |
+| Pi | ✓ | — | ✓ | ✓ | — |
 
 ---
 
-- **Cursor**: session history is scattered with no stable official session API, so the session browser is not supported; usage is on the web dashboard and cannot be queried reliably via local credentials / a public API, so accounts are not supported.
+- **Grok Build IDE (formerly Cursor)** keeps using `~/.cursor`. History covers the `chats` store. Resuming old sessions requires the legacy `cursor-agent`. **Grok Build TUI** uses `~/.grok` and `grok --resume`.
 - **Antigravity**: auth is tied to Google login and quota shape with no stable local auth-switch + usage API, so accounts are not supported.
 - **ZCode**: plan usage is mainly in the console with no equivalent local credential + usage API, so accounts are not supported.
 - **Kiro**: Builder ID / AWS subscription does not match the current Accounts module, so accounts are not supported.
@@ -77,6 +80,7 @@ Run the `.exe` installer. If SmartScreen appears, choose “More info” → “
 ```bash
 npm install
 cargo tauri dev          # dev
+npm test                 # frontend store and race regression tests
 npm run dev:web          # browser + mock
 cargo tauri build        # release
 ```

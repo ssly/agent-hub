@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useSkillsStore } from '@/stores/skills'
 import { usePluginsStore } from '@/stores/plugins'
 import { formatBytes, shortenPath, highlightText } from '@/lib/utils'
 import { Link2 } from 'lucide-vue-next'
+import * as api from '@/lib/api'
 import { useToast } from '@/composables/useToast'
 import { useHoverResetId } from '@/composables/useHoverReset'
 
@@ -24,7 +25,7 @@ const sourceSkills = computed(() => {
   const q = pluginsStore.searchQuery.toLowerCase().trim()
   if (!q) return store.skills
   return store.skills.filter((s: any) =>
-    s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)
+    s.name.toLowerCase().includes(q) || (s.folder || '').toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)
   )
 })
 
@@ -53,12 +54,57 @@ const groupedSkills = computed(() => {
   return groups
 })
 
-function handleRowClick(name: string, folder: string) {
-  store.selectSkill(name, folder)
+function handleRowClick(skill: any) {
+  store.selectSkill(skill.name, skill.folder, skill.entry)
   appStore.setView('detail')
 }
 
-const activeKebabSkill = ref<{ name: string; folder: string } | null>(null)
+const selected = ref(new Set<string>())
+const busy = ref(false)
+const confirmBatch = ref(false)
+const rowKey = (skill: any) => JSON.stringify([skill.folder, skill.entry || skill.name])
+const selection = computed(() => sourceSkills.value.filter(skill => selected.value.has(rowKey(skill))))
+watch([() => store.skills, () => pluginsStore.searchQuery], () => {
+  selected.value.clear()
+  confirmBatch.value = false
+})
+function toggleSelection(skill: any) {
+  confirmBatch.value = false
+  const id = rowKey(skill)
+  if (selected.value.has(id)) selected.value.delete(id)
+  else selected.value.add(id)
+}
+async function batchCopy() {
+  busy.value = true
+  try {
+    await store.openBatchSync(selection.value)
+    if (!store.syncTargets.length) showToast(t('error.no_target'), 'warning')
+  } catch (e: any) {
+    showToast(e?.SyncError || String(e), 'error')
+  } finally { busy.value = false }
+}
+async function batchDelete() {
+  if (!confirmBatch.value) { confirmBatch.value = true; return }
+  const id = store.selectedPlatformId
+  if (!id || store.workspaceDirectory || busy.value) return
+  busy.value = true
+  const errors: string[] = []
+  const items = [...selection.value]
+  try {
+    for (const skill of items) {
+      try { await api.deleteSkill(id, skill.name, skill.folder || '', skill.entry) }
+      catch (e: any) { errors.push(skill.name + ' · ' + (e?.SyncError || String(e))) }
+    }
+    await Promise.all([appStore.refreshTrashCount(), store.reloadPlatforms(), pluginsStore.invalidateSearch()])
+    if (errors.length) showToast(errors.join(' / '), 'error')
+    else showToast(t('skill.deleted'), 'success')
+  } finally {
+    busy.value = false
+    confirmBatch.value = false
+  }
+}
+
+const activeKebabSkill = ref<string | null>(null)
 const kebabOpensUp = ref(false)
 const { armedId: confirmingDeleteSkill, arm: armConfirmDelete, reset: resetConfirmDelete } = useHoverResetId()
 
@@ -67,7 +113,7 @@ const { armedId: confirmingDeleteSkill, arm: armConfirmDelete, reset: resetConfi
 const KEBAB_MENU_HEIGHT = 110
 
 function toggleKebab(skill: any, event: MouseEvent) {
-  if (activeKebabSkill.value?.name === skill.name && activeKebabSkill.value?.folder === skill.folder) {
+  if (activeKebabSkill.value === rowKey(skill)) {
     activeKebabSkill.value = null
   } else {
     // The menu is clipped by .ah-table-wrap (overflow: hidden) as well as the
@@ -80,7 +126,7 @@ function toggleKebab(skill: any, event: MouseEvent) {
     const topLimit = Math.max(0, wrapRect?.top ?? 0)
     kebabOpensUp.value =
       bottomLimit - rect.bottom < KEBAB_MENU_HEIGHT && rect.top - topLimit > KEBAB_MENU_HEIGHT
-    activeKebabSkill.value = { name: skill.name, folder: skill.folder || '' }
+    activeKebabSkill.value = rowKey(skill)
   }
   resetConfirmDelete()
 }
@@ -98,7 +144,7 @@ async function handleKebabSync(skill: any) {
 }
 
 function handleKebabDelete(skill: any) {
-  const key = `${skill.folder || ''}:${skill.name}`
+  const key = rowKey(skill)
   if (confirmingDeleteSkill.value !== key) {
     armConfirmDelete(key)
     return
@@ -106,10 +152,11 @@ function handleKebabDelete(skill: any) {
 
   resetConfirmDelete()
   activeKebabSkill.value = null
-  store.performDeleteSkill(skill.name, skill.folder || '')
+  store.performDeleteSkill(skill.name, skill.folder || '', skill.entry)
     .then(() => {
       showToast(t('skill.deleted'), 'success')
       appStore.refreshTrashCount()
+      void pluginsStore.invalidateSearch()
     })
     .catch((e: any) => {
       showToast(t('skill.delete_failed', { error: e?.message || e?.SyncError || String(e) }), 'error')
@@ -134,7 +181,11 @@ onUnmounted(() => {
   <div :class="[embedded ? 'ah-embedded-view' : 'p-6 view-enter']">
     <div class="ah-view-content">
       <!-- Empty state -->
-      <div v-if="store.skills.length === 0" class="flex flex-col items-center justify-center py-20 text-center">
+      <div v-if="store.loadError" class="p-3 text-sm" role="alert">
+        {{ store.loadError }}
+        <button class="btn btn-secondary" @click="store.loadSkills">{{ t('action.refresh') }}</button>
+      </div>
+      <div v-else-if="store.skills.length === 0" class="flex flex-col items-center justify-center py-20 text-center">
         <p style="color: var(--ink-3)">{{ t('ui.no_skills') }}</p>
       </div>
       <div v-else-if="sourceSkills.length === 0" class="flex flex-col items-center justify-center py-12 text-center">
@@ -168,6 +219,12 @@ onUnmounted(() => {
           </article>
         </div>
 
+        <div v-if="!readonly && selection.length" class="flex gap-2 items-center p-2 flex-wrap">
+          <button class="btn btn-secondary btn-sm" :disabled="busy" @click="selected = new Set(sourceSkills.map(rowKey)); confirmBatch = false">{{ t('session.batch_select_all') }}</button>
+          <button class="btn btn-secondary btn-sm" :disabled="busy" @click="selected.clear(); confirmBatch = false">{{ t('session.batch_clear_selection') }}</button>
+          <button class="btn btn-primary btn-sm" :disabled="busy" @click="batchCopy">{{ t('skill.batch_copy_n', { n: selection.length }) }}</button>
+          <button class="btn btn-danger btn-sm" :disabled="busy" @click="batchDelete" @mouseleave="confirmBatch = false">{{ confirmBatch ? t('skill.confirm_delete') : t('skill.batch_delete_n', { n: selection.length }) }}</button>
+        </div>
         <!-- Table -->
         <div class="ah-table-wrap">
           <!-- Header -->
@@ -204,21 +261,23 @@ onUnmounted(() => {
               class="ah-folder-header"
               @click="store.toggleFolder(folder)"
             >
-              <span class="ah-folder-arrow">{{ store.collapsedFolders.has(folder) ? '▶' : '▼' }}</span>
+              <span class="ah-folder-arrow">{{ !pluginsStore.searchQuery && store.collapsedFolders.has(folder) ? '▶' : '▼' }}</span>
               <span class="ah-folder-name">{{ folder }}</span>
               <span class="ah-folder-count">({{ items.length }})</span>
             </button>
 
             <!-- Skill rows -->
-            <template v-if="folder === '' || !store.collapsedFolders.has(folder)">
+            <template v-if="pluginsStore.searchQuery || !folder || !store.collapsedFolders.has(folder)">
               <div
                 v-for="(skill, idx) in items"
                 :key="`${folder}/${skill.name}/${idx}`"
                 class="ah-row"
-                @click="handleRowClick(skill.name, skill.folder || '')"
+                @click="handleRowClick(skill)"
               >
                 <!-- Name -->
                 <div class="ah-row__name">
+                  <input v-if="!readonly" type="checkbox" class="mr-2 shrink-0" :aria-label="skill.name"
+                    :checked="selected.has(rowKey(skill))" :disabled="busy" @click.stop @change="toggleSelection(skill)" />
                   <div class="ah-row__name-text">
                     <span class="ah-row__skill-name" v-html="highlightText(skill.name, pluginsStore.searchQuery)"></span>
                     <span
@@ -239,13 +298,13 @@ onUnmounted(() => {
 
                 <!-- Actions -->
                 <div class="ah-row__actions relative">
-                  <button v-if="!readonly" class="ah-kebab" @click.stop="toggleKebab(skill, $event)">
+                  <button v-if="!readonly && !busy" class="ah-kebab" @click.stop="toggleKebab(skill, $event)">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="19" r="1" fill="currentColor"/></svg>
                   </button>
 
                   <!-- Kebab Dropdown Menu -->
                   <div
-                    v-if="activeKebabSkill && activeKebabSkill.name === skill.name && activeKebabSkill.folder === (skill.folder || '')"
+                    v-if="activeKebabSkill === rowKey(skill)"
                     :class="['ah-kebab-menu ah-kebab-menu--inline', kebabOpensUp ? 'ah-kebab-menu--up' : '']"
                   >
                     <button
@@ -256,11 +315,11 @@ onUnmounted(() => {
                     </button>
                     <button
                       class="ah-kebab-item font-medium"
-                      :class="confirmingDeleteSkill === `${skill.folder || ''}:${skill.name}` ? 'is-confirming' : 'danger'"
+                      :class="confirmingDeleteSkill === rowKey(skill) ? 'is-confirming' : 'danger'"
                       @click.stop="handleKebabDelete(skill)"
                       @mouseleave="resetConfirmDelete()"
                     >
-                      {{ confirmingDeleteSkill === `${skill.folder || ''}:${skill.name}` ? t('skill.confirm_delete') : t('skill.delete') }}
+                      {{ confirmingDeleteSkill === rowKey(skill) ? t('skill.confirm_delete') : t('skill.delete') }}
                     </button>
                   </div>
                 </div>

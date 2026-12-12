@@ -39,7 +39,7 @@ pub fn builtin_mcp_platforms() -> Vec<McpPlatformDef> {
         },
         McpPlatformDef {
             id: "cursor".into(),
-            display_name: "Cursor".into(),
+            display_name: "Grok Build IDE".into(),
             presence_path: home.join(".cursor"),
             config_path: join_relative(home.clone(), ".cursor/mcp.json"),
             format: McpFormat::Json,
@@ -55,7 +55,7 @@ pub fn builtin_mcp_platforms() -> Vec<McpPlatformDef> {
         },
         McpPlatformDef {
             id: "grok-build".into(),
-            display_name: "Grok Build".into(),
+            display_name: "Grok Build TUI".into(),
             presence_path: home.join(".grok"),
             config_path: join_relative(home.clone(), ".grok/config.toml"),
             format: McpFormat::Toml,

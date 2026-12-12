@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useSessionsStore } from '@/stores/sessions'
-import { formatInt, formatSessionTime, isPlatformResumable } from '@/lib/utils'
+import { formatInt, formatSessionTime, isPlatformResumable, highlightText } from '@/lib/utils'
 import { useToast } from '@/composables/useToast'
 import { useHoverResetBool } from '@/composables/useHoverReset'
-import { compactSessionPreview, extractSearchSnippets, type SearchSnippetMatch } from '@/lib/session-display'
+import type { SearchGroup, SearchHit } from '@/lib/api'
+import { compactSessionPreview } from '@/lib/session-display'
 import * as api from '@/lib/api'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppLoading from '@/components/ui/AppLoading.vue'
@@ -321,6 +322,7 @@ watch([loadMoreSentinel, listBody], () => {
 })
 
 onUnmounted(() => {
+  store.cancelSearch()
   observer?.disconnect()
   pageObserver?.disconnect()
   window.removeEventListener('keydown', onKeydown)
@@ -459,23 +461,6 @@ async function handleDelete(session: any) {
   }
 }
 
-function escapeHtml(text: string): string {
-  return (text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
-
-function highlightText(text: string, query: string) {
-  const escapedText = escapeHtml(text)
-  if (!query) return escapedText
-  const escapedQuery = escapeHtml(query).replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')
-  const regex = new RegExp(`(${escapedQuery})`, 'gi')
-  return escapedText.replace(regex, '<mark class="ah-mark">$1</mark>')
-}
-
 const currentPlatformName = computed(() => {
   const p = store.platforms.find(p => p.id === store.selectedPlatformId)
   return p?.display_name || ''
@@ -489,46 +474,52 @@ watch(() => store.searchQuery, (newVal) => {
   searchInputValue.value = newVal
 })
 
-function handleSearchInput(e: Event) {
-  const val = (e.target as HTMLInputElement).value
-  searchInputValue.value = val
+watch([() => store.selectedPlatformId, () => store.searchScope], () => {
   clearTimeout(searchDebounceTimer)
-  searchDebounceTimer = setTimeout(() => {
-    store.doSearch(val)
-  }, 250)
-}
+  searchInputValue.value = store.searchQuery
+})
 
+const hitCount = computed(() => store.searchResults.reduce((sum, row) => sum + row.count, 0))
+
+function runSearch() {
+  clearTimeout(searchDebounceTimer)
+  void store.doSearch(searchInputValue.value)
+}
+function handleSearchInput(e: Event) {
+  clearTimeout(searchDebounceTimer)
+  searchInputValue.value = (e.target as HTMLInputElement).value
+  store.cancelSearch()
+  if ((e as InputEvent).isComposing) return
+  if (!searchInputValue.value.trim()) return store.clearSearch()
+  searchDebounceTimer = setTimeout(runSearch, 250)
+}
 function clearSessionSearch() {
   clearTimeout(searchDebounceTimer)
   searchInputValue.value = ''
-  store.searchQuery = ''
-  store.searchResults = []
+  store.clearSearch()
   searchInputRef.value?.focus()
 }
-
 function handleSearchKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return
+  if (e.key === 'Enter') runSearch()
   if (e.key === 'Escape') {
     e.preventDefault()
     clearSessionSearch()
     searchInputRef.value?.blur()
   }
 }
-
-function getResultSnippets(result: any): SearchSnippetMatch[] {
-  return extractSearchSnippets(result.message, store.searchQuery)
-}
-
-function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
-  const payload = {
+function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
+  store.openMessages({
     id: result.session_id,
     title: result.session_title,
     project_path: result.project_path,
     platform_id: result.platform_id,
-    target_timestamp: result.message?.timestamp,
-    target_content: snippet?.matchText || result.message?.content?.slice(0, 80),
-    search_query: store.searchQuery,
-  }
-  store.openMessages(payload)
+    stats: result.stats,
+    target_ordinal: hit?.ordinal,
+    target_field: hit?.field,
+    target_timestamp: hit?.timestamp,
+    search_query: hit ? store.searchQuery : undefined,
+  })
 }
 </script>
 
@@ -558,7 +549,7 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
             <div class="flex items-center gap-2 min-w-0">
               <template v-if="store.searchQuery">
                 <span class="text-sm font-medium truncate" style="color: var(--ink-2)">
-                  {{ t('session.search_results', { query: store.searchQuery, count: store.searchResults.length }) }}
+                  {{ t('session.search_summary', { groups: store.searchResults.length, count: hitCount }) }}
                 </span>
               </template>
               <template v-else>
@@ -602,7 +593,7 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
                   :value="searchInputValue"
                   autocomplete="off"
                   spellcheck="false"
-                  @input="handleSearchInput"
+                  @input="handleSearchInput" @compositionend="handleSearchInput"
                   @keydown="handleSearchKeydown"
                 />
                 <button
@@ -689,97 +680,69 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
           </div>
         </div>
 
-        <!-- Search results view -->
         <template v-if="store.searchQuery">
-          <div class="session-page__body session-page__body--single">
-          <div class="ah-view-content">
-          <AppLoading v-if="store.isSearching" class="py-12">{{ t('session.loading_messages') }}</AppLoading>
-
-          <div v-else-if="store.searchResults.length === 0" class="py-12 text-center" style="color: var(--ink-3)">
-            {{ t('session.no_search_results', { query: store.searchQuery }) }}
+          <div class="flex gap-3 items-center flex-wrap py-2 px-5 text-xs" style="color: var(--ink-2)">
+            <select v-model="store.searchRole" :aria-label="t('session.search_scope')" @change="runSearch">
+              <option value="">{{ t('session.search_all') }}</option>
+              <option value="user">{{ t('session.search_user') }}</option>
+              <option value="assistant">{{ t('session.search_ai') }}</option>
+              <option value="title">{{ t('session.search_title') }}</option>
+            </select>
+            <select v-model.number="store.searchDays" :aria-label="t('session.search_time')" @change="runSearch">
+              <option :value="0">{{ t('session.search_time') }}</option>
+              <option v-for="d in [1, 7, 30]" :key="d" :value="d">{{ t('session.active_days', { n: d }) }}</option>
+            </select>
+            <label v-if="store.searchRole !== 'title'" class="flex gap-1 items-center">
+              <input v-model="store.searchExtras" type="checkbox" @change="runSearch" />
+              {{ t('session.search_extras') }}
+            </label>
+            <span v-if="store.directoryFilter" class="truncate max-w-60" :title="store.searchScope">{{ store.searchScope }}</span>
+            <div v-else-if="pathSelectOptions.length > 2" class="ah-path-select">
+              <AppSelect v-model="pathFilterModel" :options="pathSelectOptions" searchable
+                :search-placeholder="t('session.path_filter_search')" :search-empty="t('session.path_filter_search_empty')"
+                :search-clear-label="t('session.path_filter_search_clear')" />
+            </div>
           </div>
-
-          <div v-else class="space-y-3">
-            <div
-              v-for="(result, index) in store.searchResults"
-              :key="index"
-              class="ah-session-card ah-search-result-card flex flex-col gap-2 cursor-pointer transition-all hover:border-[color:var(--accent)]"
-              @click="handleOpenSearchResult(result, getResultSnippets(result)[0])"
-            >
-              <div class="flex items-center justify-between gap-3 border-b pb-2" style="border-color: var(--hairline)">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="text-xs" style="color: var(--ink-3)">{{ t('session.search_match_in') }}</span>
-                  <span class="text-sm font-semibold truncate" style="color: var(--ink)">
-                    {{ compactSessionPreview(result.session_title) || t('session.untitled') }}
-                  </span>
-                  <span
-                    class="text-[11px] px-1.5 py-0.5 rounded font-medium flex-none"
-                    :style="result.message.role === 'user'
-                      ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { background: 'var(--success-soft)', color: 'var(--success)' }"
-                  >
-                    {{ result.message.role === 'user' ? t('session.role_user') : t('session.role_assistant') }}
-                  </span>
-                </div>
-                <span class="text-[10px] flex-none" style="color: var(--ink-4)">
-                  {{ result.message.timestamp ? formatSessionTime(result.message.timestamp, locale) : '' }}
-                </span>
+          <div class="session-page__body session-page__body--single">
+            <div class="ah-view-content space-y-3">
+              <div v-if="store.searchError" role="alert" style="color: var(--danger)">
+                {{ store.searchError }} <button class="btn btn-secondary" @click="runSearch">{{ t('action.refresh') }}</button>
               </div>
-
-              <div class="text-xs truncate" style="color: var(--ink-3)">
-                {{ result.project_path || t('session.no_project') }}
+              <div v-if="store.searchFailed" class="text-xs">{{ t('session.search_failed_rows', { n: store.searchFailed }) }}</div>
+              <div v-if="!store.searchError && !store.isSearching && !store.searchResults.length" class="py-12 text-center" style="color: var(--ink-3)">
+                {{ t('session.no_search_results', { query: store.searchQuery }) }}
               </div>
-
-              <!-- Compact contextual snippets around query match -->
-              <div class="space-y-2 mt-1">
-                <div
-                  v-for="(snippet, sIdx) in getResultSnippets(result)"
-                  :key="sIdx"
-                  class="ah-search-snippet rounded p-2.5 flex flex-col gap-1 border transition-colors hover:border-[color:var(--accent)]"
-                  :style="result.message.role === 'user'
-                    ? { background: 'var(--accent-soft)', borderColor: 'var(--accent-mid)' }
-                    : { background: 'var(--surface)', borderColor: 'var(--hairline)' }"
-                  @click.stop="handleOpenSearchResult(result, snippet)"
-                >
-                  <div class="flex items-center justify-between text-[11px]" style="color: var(--ink-3)">
-                    <span v-if="snippet.locationLabelKey" class="font-medium text-[10px] px-1.5 py-0.5 rounded bg-[color:var(--sunken)]" style="color: var(--accent)">
-                      {{ t(snippet.locationLabelKey) }}
-                    </span>
-                    <span v-if="getResultSnippets(result).length > 1" class="text-[10px] ml-auto font-mono text-[color:var(--ink-4)]">
-                      #{{ sIdx + 1 }}
-                    </span>
-                  </div>
-                  <pre
-                    class="text-xs font-mono whitespace-pre-wrap break-words m-0 leading-relaxed select-text"
-                    style="color: var(--ink)"
-                    v-html="highlightText(snippet.snippet, store.searchQuery)"
-                  ></pre>
-                </div>
-              </div>
-
-              <div class="mt-1 flex justify-between items-center pt-1 border-t" style="border-color: var(--hairline)">
-                <span class="text-[11px]" style="color: var(--ink-4)">
-                  {{ t('session.click_to_locate') }}
-                </span>
-                <div class="flex gap-2">
-                  <button
-                    class="btn btn-secondary btn-sm"
-                    @click.stop="handleOpenSearchResult(result, getResultSnippets(result)[0])"
-                  >
-                    {{ t('session.view_messages') }}
-                  </button>
-                  <button
-                    v-if="isPlatformResumable(result.platform_id)"
-                    class="btn btn-primary btn-sm"
-                    @click.stop="store.openResume({ id: result.session_id, title: result.session_title, project_path: result.project_path, platform_id: result.platform_id })"
-                  >
+              <article v-for="result in store.searchResults" :key="result.session_id"
+                class="ah-session-card ah-search-result-card flex flex-col gap-2">
+                <div class="flex items-center gap-2">
+                  <button class="text-sm font-semibold truncate text-left flex-1" @click="handleOpenSearchResult(result, result.hits[0])"
+                    v-html="highlightText(compactSessionPreview(result.session_title) || t('session.untitled'), store.searchQuery)"></button>
+                  <span class="text-xs">{{ result.count ? t('session.search_match_count', { count: result.count }) : t('session.search_metadata') }}</span>
+                  <button class="btn btn-secondary btn-sm" @click="handleOpenSearchResult(result, result.hits[0])">{{ t('session.view_messages') }}</button>
+                  <button v-if="isPlatformResumable(result.platform_id)" class="btn btn-primary btn-sm"
+                    @click="store.openResume({ id: result.session_id, title: result.session_title, project_path: result.project_path, platform_id: result.platform_id })">
                     {{ t('session.resume') }}
                   </button>
                 </div>
-              </div>
+                <div class="text-xs truncate" style="color: var(--ink-3)" v-html="highlightText(result.project_path || t('session.no_project'), store.searchQuery)"></div>
+                <button v-for="hit in result.hits" :key="hit.ordinal"
+                  class="ah-search-snippet rounded p-2.5 text-left flex flex-col gap-1 border hover:border-[color:var(--accent)]"
+                  style="background: var(--sunken); border-color: var(--hairline)" @click="handleOpenSearchResult(result, hit)">
+                  <span class="text-xs" style="color: var(--ink-3)">
+                    {{ t(hit.role === 'user' ? 'session.role_user' : 'session.role_assistant') }}
+                    {{ hit.field === 'content' ? '' : t(hit.field === 'thinking' ? 'session.thinking' : 'session.system_reminder') }}
+                    {{ hit.timestamp ? formatSessionTime(hit.timestamp, locale) : '' }}
+                  </span>
+                  <span class="text-sm break-all" v-html="highlightText(hit.snippet, store.searchQuery)"></span>
+                </button>
+                <button v-if="result.count > result.hits.length" class="btn btn-secondary btn-sm self-start" :disabled="store.isSearching"
+                  @click="store.doSearch(store.searchQuery, false, result)">
+                  {{ t('session.search_more_hits', { n: result.count - result.hits.length }) }}
+                </button>
+              </article>
+              <AppLoading v-if="store.isSearching" class="py-6">{{ t('session.loading_messages') }}</AppLoading>
+              <button v-else-if="store.searchNext != null" class="btn btn-secondary" @click="store.doSearch(store.searchQuery, true)">{{ t('session.search_more') }}</button>
             </div>
-          </div>
-          </div>
           </div>
         </template>
 
@@ -985,6 +948,9 @@ function handleOpenSearchResult(result: any, snippet?: SearchSnippetMatch) {
           :model="store.activeSession?.model"
           :tokens="store.activeSession?.tokens_used"
           :started-at="store.activeSession?.started_at"
+          :known-stats="store.activeSession?.stats"
+          :target-ordinal="store.activeSession?.target_ordinal"
+          :target-field="store.activeSession?.target_field"
           :target-timestamp="store.activeSession?.target_timestamp"
           :target-content="store.activeSession?.target_content"
           :search-query="store.activeSession?.search_query"

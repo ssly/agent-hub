@@ -7,88 +7,140 @@ use super::parser::{
 };
 use super::registry::{find_mcp_platform, McpFormat};
 
-pub fn save_mcp_server(platform_id: &str, name: &str, config: Value) -> Result<(), String> {
-    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
-    match def.format {
-        McpFormat::Json => save_json_server(&def, name, config),
-        McpFormat::Toml => save_toml_server(&def, name, config),
+use super::parser::{config_to_display, parse_json_servers, parse_toml_servers};
+use super::registry::McpPlatformDef;
+
+fn snapshot(def: &McpPlatformDef) -> Result<Option<String>, String> {
+    match fs::read_to_string(&def.config_path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !def.config_path.is_symlink() => {
+            Ok(None)
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 
-pub fn delete_mcp_server(platform_id: &str, name: &str) -> Result<(), String> {
-    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
-    match def.format {
-        McpFormat::Json => delete_json_server(&def, name),
-        McpFormat::Toml => delete_toml_server(&def, name),
-    }
+fn existing(def: &McpPlatformDef, text: &str, name: &str) -> Result<Option<Value>, String> {
+    let servers = match def.format {
+        McpFormat::Json => parse_json_servers(text, &def.mcp_key),
+        McpFormat::Toml => parse_toml_servers(text, &def.mcp_key),
+    }?;
+    Ok(servers
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.config))
 }
 
-pub fn import_mcp_server(platform_id: &str, name: &str, config_text: &str) -> Result<(), String> {
-    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
-    let config =
-        parse_server_config_input_with_format(config_text, &def.mcp_key, name, def.format)?;
-    save_mcp_server(platform_id, name, config)
-}
-
-fn ensure_parent(path: &std::path::Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+fn check_expected(
+    def: &McpPlatformDef,
+    name: &str,
+    current: Option<&Value>,
+    expected: &str,
+) -> Result<(), String> {
+    if current
+        .map(|v| config_to_display(v, def.format, &def.mcp_key, name))
+        .as_deref()
+        != Some(expected)
+    {
+        return Err("config_changed".into());
     }
     Ok(())
 }
 
-// --- JSON ---
+enum Intent<'a> {
+    Create,
+    Edit(&'a str),
+    Restore(bool),
+}
 
-fn save_json_server(
-    def: &super::registry::McpPlatformDef,
+fn save(def: &McpPlatformDef, name: &str, config: Value, intent: Intent) -> Result<(), String> {
+    if !config.is_object() || name.trim().is_empty() {
+        return Err("Invalid MCP server".into());
+    }
+    let before = snapshot(def)?;
+    let raw = before.as_deref().unwrap_or_default();
+    let current = existing(def, raw, name)?;
+    match intent {
+        Intent::Create if current.is_some() => return Err("server_exists".into()),
+        Intent::Restore(false) if current.is_some() => return Err("restore_conflict".into()),
+        Intent::Edit(expected) => check_expected(def, name, current.as_ref(), expected)?,
+        _ => {}
+    }
+    if current.as_ref() == Some(&config) {
+        return Ok(());
+    }
+    let content = match def.format {
+        McpFormat::Json => apply_json_server(raw, &def.mcp_key, name, &config),
+        McpFormat::Toml => apply_toml_server(raw, &def.mcp_key, name, &config),
+    }?;
+    if existing(def, &content, name)?.as_ref() != Some(&config) {
+        return Err("MCP verification failed".into());
+    }
+    crate::paths::write_checked(&def.config_path, before.as_deref(), &content)
+}
+
+pub fn save_mcp_server(platform_id: &str, name: &str, config: Value) -> Result<(), String> {
+    let _guard = crate::trash::mutation_guard()?;
+    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
+    save(&def, name, config, Intent::Create)
+}
+
+// Called while holding the trash transaction lock.
+pub fn restore_mcp_server(
+    platform_id: &str,
     name: &str,
     config: Value,
+    overwrite: bool,
 ) -> Result<(), String> {
-    ensure_parent(&def.config_path)?;
-    let before = if def.config_path.exists() {
-        fs::read_to_string(&def.config_path).map_err(|e| e.to_string())?
-    } else {
-        String::new()
-    };
-    let content = apply_json_server(&before, &def.mcp_key, name, &config)
-        .map_err(|e| format!("Invalid JSON in {}: {}", def.config_path.display(), e))?;
-    fs::write(&def.config_path, content).map_err(|e| e.to_string())
+    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
+    save(&def, name, config, Intent::Restore(overwrite))
 }
 
-fn delete_json_server(def: &super::registry::McpPlatformDef, name: &str) -> Result<(), String> {
-    if !def.config_path.exists() {
-        return Err("Config file not found".into());
-    }
-    let content = fs::read_to_string(&def.config_path).map_err(|e| e.to_string())?;
-    // Surgical text edit: only the target server is removed; every other field
-    // (including unrelated top-level keys in e.g. .claude.json) keeps its
-    // original order and formatting. Falls back to "not found" error otherwise.
-    let out = remove_json_server(&content, &def.mcp_key, name)?;
-    fs::write(&def.config_path, out).map_err(|e| e.to_string())
-}
-
-// --- TOML ---
-
-fn save_toml_server(
-    def: &super::registry::McpPlatformDef,
+pub fn import_mcp_server(
+    platform_id: &str,
     name: &str,
-    config: Value,
+    text: &str,
+    expected: Option<&str>,
 ) -> Result<(), String> {
-    ensure_parent(&def.config_path)?;
-    let before = if def.config_path.exists() {
-        fs::read_to_string(&def.config_path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let content = apply_toml_server(&before, &def.mcp_key, name, &config)?;
-    fs::write(&def.config_path, content).map_err(|e| e.to_string())
+    let _guard = crate::trash::mutation_guard()?;
+    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
+    let config = parse_server_config_input_with_format(text, &def.mcp_key, name, def.format)?;
+    save(
+        &def,
+        name,
+        config,
+        expected.map_or(Intent::Create, Intent::Edit),
+    )
 }
 
-fn delete_toml_server(def: &super::registry::McpPlatformDef, name: &str) -> Result<(), String> {
-    if !def.config_path.exists() {
-        return Err("Config file not found".into());
+pub fn delete_mcp_server(
+    platform_id: &str,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let _guard = crate::trash::mutation_guard()?;
+    let def = find_mcp_platform(platform_id).ok_or("Platform not found")?;
+    let content = snapshot(&def)?.ok_or("Config file not found")?;
+    let current = existing(&def, &content, name)?.ok_or("Server not found")?;
+    if let Some(text) = expected {
+        check_expected(&def, name, Some(&current), text)?;
     }
-    let content = fs::read_to_string(&def.config_path).map_err(|e| e.to_string())?;
+    let output = match def.format {
+        McpFormat::Json => remove_json_server(&content, &def.mcp_key, name)?,
+        McpFormat::Toml => remove_toml_server(&def, name, &content)?,
+    };
+    if existing(&def, &output, name)?.is_some() {
+        return Err("MCP deletion verification failed".into());
+    }
+    let backup = crate::trash::move_mcp_to_trash(platform_id, name, current)?;
+    if let Err(error) = crate::paths::write_checked(&def.config_path, Some(&content), &output) {
+        crate::trash::remove_item(&backup)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_toml_server(def: &McpPlatformDef, name: &str, content: &str) -> Result<String, String> {
     // Validate TOML is parseable
     let _doc: toml::Value = toml::from_str(&content).map_err(|e| format!("Invalid TOML: {}", e))?;
 
@@ -116,7 +168,7 @@ fn delete_toml_server(def: &super::registry::McpPlatformDef, name: &str) -> Resu
         } else {
             format!("{}\n", trimmed)
         };
-        return fs::write(&def.config_path, out).map_err(|e| e.to_string());
+        return Ok(out);
     }
 
     // Fallback: full re-serialization
@@ -129,5 +181,44 @@ fn delete_toml_server(def: &super::registry::McpPlatformDef, name: &str) -> Resu
         servers.remove(name);
     }
     let out = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(&def.config_path, out).map_err(|e| e.to_string())
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edit_preserves_nested_tables_and_rejects_stale_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut def = find_mcp_platform("codex").unwrap();
+        def.config_path = tmp.path().join("config.toml");
+        fs::write(
+            &def.config_path,
+            "# keep\n[mcp_servers.other]\ncommand='existing'\n",
+        )
+        .unwrap();
+        for name in ["demo", "with.dot"] {
+            let v = serde_json::json!({"command":"npx","args":["demo"],"enabled":false,"custom":1,"env":{"VAR":"example"}});
+            save(&def, name, v.clone(), Intent::Create).unwrap();
+            assert!(save(&def, name, v.clone(), Intent::Create).is_err());
+            let display = config_to_display(&v, def.format, &def.mcp_key, name);
+            let updated = parse_server_config_input_with_format(
+                &display.replace("example", "changed"),
+                &def.mcp_key,
+                name,
+                def.format,
+            )
+            .unwrap();
+            save(&def, name, updated, Intent::Edit(&display)).unwrap();
+            let mut expected = v.clone();
+            expected["env"]["VAR"] = "changed".into();
+            let raw = snapshot(&def).unwrap().unwrap();
+            assert!(raw.contains("# keep") && raw.contains("command='existing'"));
+            assert_eq!(existing(&def, &raw, name).unwrap(), Some(expected));
+            assert!(save(&def, name, v, Intent::Edit(&display)).is_err());
+        }
+        fs::write(&def.config_path, [0xff]).unwrap();
+        assert!(save(&def, "test", serde_json::json!({}), Intent::Create).is_err());
+        assert_eq!(fs::read(def.config_path).unwrap(), [0xff]);
+    }
 }

@@ -319,32 +319,85 @@ pub fn remove_dir_link(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Create a link (directory link for dirs, or symlink/hardlink for files).
-pub fn create_symlink_auto(target: &Path, link: &Path) -> std::io::Result<()> {
-    if target.is_dir() {
-        create_dir_link(target, link)
-    } else {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link)
+pub fn is_directory_link(path: &Path) -> bool {
+    #[cfg(windows)]
+    if junction::exists(path).unwrap_or(false) {
+        return true;
+    }
+    path.is_symlink()
+}
+
+/// The old item stays outside temporary storage until the replacement succeeds.
+/// Even if rollback itself fails, the error identifies the retained backup.
+pub fn install_prepared(from: &Path, target: &Path, overwrite: bool) -> std::io::Result<()> {
+    let backup = target.with_file_name(format!(".agent-hub-old-{}", uuid::Uuid::new_v4()));
+    let occupied = match target.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if occupied {
+        if !overwrite {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        #[cfg(windows)]
-        {
-            // Try symlink_file first (works if Developer Mode or Admin is enabled)
-            match std::os::windows::fs::symlink_file(target, link) {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    // Fallback to hard link (no admin needed on same NTFS volume)
-                    if std::fs::hard_link(target, link).is_ok() {
-                        Ok(())
-                    } else {
-                        // Fallback to file copy
-                        std::fs::copy(target, link).map(|_| ())
-                    }
-                }
-            }
+        std::fs::rename(target, &backup)?;
+    }
+    if let Err(err) = std::fs::rename(from, target) {
+        if occupied {
+            std::fs::rename(&backup, target).map_err(|rollback| {
+                std::io::Error::other(format!(
+                    "{err}. Restore {} manually ({rollback})",
+                    backup.display()
+                ))
+            })?;
+        }
+        return Err(err);
+    }
+    if occupied {
+        let cleanup = if is_directory_link(&backup) {
+            remove_dir_link(&backup)
+        } else if backup.is_dir() {
+            std::fs::remove_dir_all(&backup)
+        } else {
+            std::fs::remove_file(&backup)
+        };
+        if let Err(err) = cleanup {
+            log::warn!("Retained backup {}: {err}", backup.display());
         }
     }
+    Ok(())
+}
+
+/// Preserve file permissions, symlink destinations and unrelated external edits.
+pub fn write_checked(path: &Path, before: Option<&str>, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let target = if path.is_symlink() {
+        path.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        path.to_owned()
+    };
+    let parent = target.parent().ok_or("Missing parent")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    file.write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if before.is_some() {
+        let mode = target.metadata().map_err(|e| e.to_string())?.permissions();
+        file.as_file()
+            .set_permissions(mode)
+            .map_err(|e| e.to_string())?;
+    }
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    if before.is_none() {
+        file.persist_noclobber(target).map_err(|e| e.to_string())?;
+    } else {
+        let current = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if Some(current.as_str()) != before {
+            return Err("config_changed".into());
+        }
+        file.persist(target).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -394,6 +447,17 @@ mod tests {
             Some("/Users/demo/projects/app".to_string())
         );
         assert_eq!(normalize_project_path_display("   "), None);
+    }
+
+    #[test]
+    fn failed_install_rolls_back_and_stale_file_is_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("existing");
+        std::fs::write(&existing, "unchanged").unwrap();
+        assert!(install_prepared(&tmp.path().join("missing"), &existing, true).is_err());
+        assert!(write_checked(&existing, Some("old"), "wrong").is_err());
+        assert!(write_checked(&existing, None, "wrong").is_err());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "unchanged");
     }
 
     #[test]

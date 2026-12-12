@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, watch, computed, ref } from 'vue'
+import { onMounted, onBeforeUnmount, watch, computed, ref, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke, Channel } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useAppStore } from '@/stores/app'
+import * as api from '@/lib/api'
+import { usePluginsStore } from '@/stores/plugins'
 import { useSkillsStore } from '@/stores/skills'
 import { useSessionsStore } from '@/stores/sessions'
 import { MONITOR_AGENT_PLATFORM, useSessionMonitorStore, type MonitorAgent } from '@/stores/session-monitor'
@@ -18,30 +21,30 @@ import AppToast from '@/components/layout/AppToast.vue'
 import FrostBackdrop from '@/components/layout/FrostBackdrop.vue'
 import SkillDetailView from '@/components/skills/SkillDetailView.vue'
 import PluginView from '@/components/plugins/PluginView.vue'
-import SessionListView from '@/components/sessions/SessionListView.vue'
-import SwitchView from '@/components/switch/SwitchView.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import AppLoading from '@/components/ui/AppLoading.vue'
 import AgentIcon from '@/components/agents/AgentIcon.vue'
 import aboutHeroUrl from '@/assets/about-hero.png'
 
+const SessionListView = defineAsyncComponent(() => import('@/components/sessions/SessionListView.vue'))
+const SwitchView = defineAsyncComponent(() => import('@/components/switch/SwitchView.vue'))
+
 // Detect Tauri context for plugin usage (updater works only in desktop build)
 const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
 
 const appStore = useAppStore()
 const skillsStore = useSkillsStore()
+const pluginsStore = usePluginsStore()
 const sessionsStore = useSessionsStore()
 const sessionMonitorStore = useSessionMonitorStore()
 const { showToast } = useToast()
 const { t, locale } = useI18n()
 
-const currentSourceSkill = computed(() => {
-  if (!skillsStore.selectedSkillName) return null
-  return skillsStore.skills.find(
-    s => s.name === skillsStore.selectedSkillName && (s.folder || '') === (skillsStore.selectedFolder || '')
-  ) || null
-})
+const currentSourceSkill = computed(() => skillsStore.skillsToSync.length === 1
+  ? skillsStore.skills.find(s => s.name === skillsStore.skillsToSync[0].name && s.entry === skillsStore.skillsToSync[0].entry && s.folder === skillsStore.skillsToSync[0].folder)
+  : null)
+const includesFlat = computed(() => skillsStore.skillsToSync.some(s => s.flat))
 
 function toggleTargetPlatform(id: string) {
   const idx = skillsStore.syncTargetPlatformIds.indexOf(id)
@@ -70,100 +73,77 @@ const syncConfirmButtonText = computed(() => {
 
 const isSyncing = ref(false)
 const syncConflictOpen = ref(false)
-const pendingConflicts = ref<Array<{ skillName: string; folder: string; targetPlatformId: string; targetPlatformName: string }>>([])
-const syncSuccessCount = ref(0)
+type CopyJob = {
+  source: string
+  skillName: string
+  folder: string
+  entry?: string
+  mode: 'copy' | 'symlink'
+  targetPlatformId: string
+  targetPlatformName: string
+  overwrite?: boolean
+}
+const pendingConflicts = ref<CopyJob[]>([])
+let copyErrors: string[] = []
+let copied = 0
 
-async function handleDoSync() {
-  if (skillsStore.syncTargetPlatformIds.length === 0 || !skillsStore.selectedSkillName) return
-
+async function runCopies(jobs: CopyJob[], overwrite: boolean) {
   isSyncing.value = true
-  pendingConflicts.value = []
-  let success = 0
-  const errors: string[] = []
-
-  const targetNameMap = new Map<string, string>()
-  for (const t of skillsStore.syncTargets) {
-    targetNameMap.set(t.id, t.display_name)
-  }
-
-  const skillName = skillsStore.selectedSkillName
-  const folder = skillsStore.selectedFolder || ''
-
-  for (const targetId of skillsStore.syncTargetPlatformIds) {
-    try {
-      await skillsStore.startSync(targetId, false, skillsStore.syncMode, skillName, folder)
-      success++
-    } catch (e: any) {
-      const msg = e?.SyncError || e?.message || String(e)
-      if (msg.startsWith('target_exists') || msg.includes('Target already exists')) {
-        pendingConflicts.value.push({
-          skillName,
-          folder,
-          targetPlatformId: targetId,
-          targetPlatformName: targetNameMap.get(targetId) || targetId,
-        })
-      } else {
-        errors.push(`${targetNameMap.get(targetId) || targetId}: ${msg}`)
+  try {
+    for (const job of jobs) {
+      const { source, targetPlatformId, skillName, folder, mode, entry } = job
+      try {
+        await api.syncSkill(source, targetPlatformId, skillName, folder, overwrite, mode, entry)
+        copied++
+      } catch (e: any) {
+        const msg = e?.SyncError || e?.message || String(e)
+        if (!overwrite && msg.startsWith('target_exists')) pendingConflicts.value.push({ ...job, overwrite: true })
+        else copyErrors.push(skillName + ' → ' + job.targetPlatformName + ' · ' + msg)
       }
     }
+  } finally {
+    isSyncing.value = false
   }
+}
 
-  isSyncing.value = false
-  syncSuccessCount.value = success
-
-  if (pendingConflicts.value.length > 0) {
-    skillsStore.syncPlatformModalOpen = false
-    syncConflictOpen.value = true
+async function handleDoSync() {
+  const source = skillsStore.selectedPlatformId
+  if (isSyncing.value || !source || skillsStore.workspaceDirectory) return
+  copied = 0
+  copyErrors = []
+  pendingConflicts.value = []
+  const jobs = skillsStore.skillsToSync.flatMap(s => skillsStore.syncTargetPlatformIds.map(id => ({
+    source, skillName: s.name, folder: s.folder, entry: s.entry,
+    mode: skillsStore.syncMode, targetPlatformId: id,
+    targetPlatformName: skillsStore.syncTargets.find(t => t.id === id)?.display_name || id,
+  })))
+  const destinations = jobs.map(job => JSON.stringify([job.targetPlatformId, job.folder, job.skillName]))
+  if (new Set(destinations).size !== jobs.length) {
+    showToast(t('sync.duplicate_destinations'), 'error')
     return
   }
-
+  await runCopies(jobs, false)
   skillsStore.syncPlatformModalOpen = false
-  await skillsStore.refreshPlatforms()
-
-  if (errors.length === 0) {
-    showToast(t('sync.done'), 'success')
-  } else if (success > 0) {
-    showToast(`${t('sync.done')} (${errors.length} failed)`, 'warning')
-  } else {
-    showToast(t('sync.failed', { error: errors.join('; ') }), 'error')
-  }
+  if (pendingConflicts.value.length) syncConflictOpen.value = true
+  else await finishCopies()
 }
 
 async function handleSyncConflictOverwrite() {
-  if (pendingConflicts.value.length === 0) {
-    syncConflictOpen.value = false
-    return
-  }
-
-  let overwriteSuccess = 0
-  const overwriteErrors: string[] = []
-
-  for (const c of pendingConflicts.value) {
-    try {
-      await skillsStore.startSync(c.targetPlatformId, true, skillsStore.syncMode, c.skillName, c.folder)
-      overwriteSuccess++
-    } catch (e: any) {
-      overwriteErrors.push(`${c.skillName}: ${e?.SyncError || e?.message || String(e)}`)
-    }
-  }
-
-  syncConflictOpen.value = false
-  pendingConflicts.value = []
-  await skillsStore.refreshPlatforms()
-
-  if (overwriteErrors.length === 0) {
-    showToast(t('sync.done'), 'success')
-  } else {
-    showToast(t('sync.failed', { error: overwriteErrors.join('; ') }), 'error')
-  }
+  if (isSyncing.value) return
+  await runCopies(pendingConflicts.value.filter(job => job.overwrite), true)
+  await finishCopies()
 }
 
-function handleSyncConflictSkip() {
+async function handleSyncConflictSkip() {
+  if (!isSyncing.value) await finishCopies()
+}
+
+async function finishCopies() {
   syncConflictOpen.value = false
   pendingConflicts.value = []
-  if (syncSuccessCount.value > 0) {
-    showToast(t('sync.done'), 'success')
-  }
+  if (copyErrors.length) showToast(t('sync.failed', { error: copyErrors.join(' / ') }), 'error', 8000)
+  else if (copied) showToast(t('sync.done'), 'success')
+  await pluginsStore.refreshPlatforms()
 }
 
 // Trash deletion uses a two-step confirm: first click arms the danger chip,
@@ -190,6 +170,7 @@ async function handleRestoreTrash(id: string) {
     // Stable backend marker: the original location has a same-named skill
     // again (re-created after the delete). Ask overwrite vs. leave as-is.
     if (msg === 'restore_conflict') {
+      restoreName.value = ''
       restoreConflictId.value = id
       return
     }
@@ -203,14 +184,20 @@ const restoreConflictName = computed(
   () => appStore.trashItems.find((item: any) => item.id === restoreConflictId.value)?.name ?? '',
 )
 
-async function handleRestoreConflictOverwrite() {
+const restoreName = ref('')
+const canRename = computed(() => appStore.trashItems.some((item: any) => item.id === restoreConflictId.value && item.item_type === 'mcp'))
+
+async function handleRestoreConflictOverwrite(rename = false) {
   if (!restoreConflictId.value) return
   const id = restoreConflictId.value
-  restoreConflictId.value = null
+  const name = rename ? restoreName.value.trim() : undefined
+  if (rename && !name) return
   try {
-    await appStore.restoreTrash(id, true)
+    await appStore.restoreTrash(id, !rename, name)
+    restoreConflictId.value = null
     showToast(t('trash.restored'), 'success')
   } catch (e: any) {
+    if (e?.SyncError === 'restore_conflict') return showToast(t('mcp.server_exists'), 'error')
     showToast(t('trash.restore_failed', { error: e?.SyncError || e?.message || String(e) }), 'error')
   }
 }
@@ -470,7 +457,6 @@ watch(() => appStore.locale, async (newVal) => {
   document.title = title
   if (isTauri) {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
       await getCurrentWindow().setTitle(title)
     } catch {}
   }
@@ -488,12 +474,7 @@ async function handleLocateSession(payload: LocateSessionPayload) {
   sessionMonitorStore.initialize()
   void sessionMonitorStore.refresh({ background: true })
   if (sessionsStore.platforms.length === 0) {
-    sessionsStore.isLoading = true
-    try {
-      await sessionsStore.refreshPlatforms(true)
-    } finally {
-      sessionsStore.isLoading = false
-    }
+    await sessionsStore.refreshPlatforms(true)
   }
   const platformId = MONITOR_AGENT_PLATFORM[payload.agent as MonitorAgent]
   if (platformId && sessionsStore.platforms.some(p => p.id === platformId)) {
@@ -577,11 +558,14 @@ onBeforeUnmount(() => {
     <!-- Skill Sync Platform Selection Modal -->
     <AppModal
       :show="skillsStore.syncPlatformModalOpen"
-      :title="t('sync.title')"
-      @close="skillsStore.syncPlatformModalOpen = false"
+      :title="skillsStore.skillsToSync.length > 1 ? t('sync.title_batch', { n: skillsStore.skillsToSync.length }) : t('sync.title')"
+      @close="!isSyncing && (skillsStore.syncPlatformModalOpen = false)"
       width-class="w-[32rem]"
     >
       <div class="space-y-4">
+        <div class="text-xs max-h-20 overflow-y-auto break-all">
+          {{ skillsStore.skillsToSync.map(s => [s.folder, s.entry || s.name].filter(Boolean).join('/')).join(' · ') }}
+        </div>
         <!-- Target platforms multi-select -->
         <div class="flex flex-col gap-2">
           <div class="flex items-center justify-between">
@@ -679,6 +663,7 @@ onBeforeUnmount(() => {
               type="button"
               class="p-3 rounded border text-left cursor-pointer transition-colors"
               :class="skillsStore.syncMode === 'symlink' ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--hairline)] bg-[var(--surface)] hover:bg-[var(--hover)]'"
+              :disabled="includesFlat" :title="includesFlat ? t('sync.flat_copy') : ''"
               @click="skillsStore.syncMode = 'symlink'"
             >
               <div class="text-xs font-semibold" :style="{ color: skillsStore.syncMode === 'symlink' ? 'var(--accent)' : 'var(--ink)' }">
@@ -692,7 +677,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template #footer>
-        <button class="btn btn-secondary" @click="skillsStore.syncPlatformModalOpen = false">{{ t('action.cancel') }}</button>
+        <button class="btn btn-secondary" :disabled="isSyncing" @click="skillsStore.syncPlatformModalOpen = false">{{ t('action.cancel') }}</button>
         <button
           class="btn btn-primary"
           :disabled="skillsStore.syncTargetPlatformIds.length === 0 || isSyncing"
@@ -719,14 +704,19 @@ onBeforeUnmount(() => {
 
         <div v-if="pendingConflicts.length > 1" class="p-2.5 rounded border text-xs max-h-36 overflow-y-auto space-y-1 font-mono" style="background: var(--sunken); border-color: var(--hairline);">
           <div v-for="(c, idx) in pendingConflicts" :key="idx" class="flex items-center justify-between text-[11px]">
-            <span style="color: var(--ink)">{{ c.skillName }}</span>
+            <label class="flex items-center gap-2 break-all" style="color: var(--ink)">
+              <input type="checkbox" v-model="c.overwrite" :disabled="isSyncing" />
+              {{ [c.folder, c.skillName].filter(Boolean).join('/') }}
+            </label>
             <span style="color: var(--ink-3)">→ {{ c.targetPlatformName }}</span>
           </div>
         </div>
       </div>
       <template #footer>
-        <button class="btn btn-secondary" @click="handleSyncConflictSkip">{{ t('sync.conflict_skip') }}</button>
-        <button class="btn btn-danger" @click="handleSyncConflictOverwrite">{{ t('sync.conflict_overwrite') }}</button>
+        <button class="btn btn-secondary" :disabled="isSyncing" @click="handleSyncConflictSkip">{{ t('sync.conflict_skip') }}</button>
+        <button class="btn btn-danger" :disabled="isSyncing || !pendingConflicts.some(job => job.overwrite)" @click="handleSyncConflictOverwrite">
+          {{ pendingConflicts.length > 1 ? t('sync.overwrite_selected') : t('sync.conflict_overwrite') }}
+        </button>
       </template>
     </AppModal>
 
@@ -740,9 +730,13 @@ onBeforeUnmount(() => {
       <p class="text-sm" style="color: var(--ink-2)">
         {{ t('trash.restore_conflict_message', { name: restoreConflictName }) }}
       </p>
+      <input v-if="canRename" class="ah-search-input mt-3" v-model="restoreName" :placeholder="t('trash.restore_name')" />
       <template #footer>
         <button class="btn btn-secondary" @click="restoreConflictId = null">{{ t('trash.restore_conflict_skip') }}</button>
-        <button class="btn btn-danger" @click="handleRestoreConflictOverwrite">{{ t('trash.restore_conflict_overwrite') }}</button>
+        <button v-if="canRename && restoreName.trim()" class="btn btn-primary" @click="handleRestoreConflictOverwrite(true)">
+          {{ t('trash.restore_as') }}
+        </button>
+        <button v-else class="btn btn-danger" @click="handleRestoreConflictOverwrite()">{{ t('trash.restore_conflict_overwrite') }}</button>
       </template>
     </AppModal>
 
@@ -754,6 +748,10 @@ onBeforeUnmount(() => {
       width-class="w-[36rem]"
     >
       <AppLoading v-if="appStore.trashLoading" class="py-12" />
+      <div v-else-if="appStore.trashError" role="alert">
+        {{ appStore.trashError }}
+        <button class="btn btn-secondary" @click="appStore.openTrash()">{{ t('action.refresh') }}</button>
+      </div>
       <div v-else-if="appStore.trashItems.length === 0" class="text-center py-12" style="color: var(--ink-3)">
         {{ t('trash.empty') }}
       </div>

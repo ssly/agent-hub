@@ -1,3 +1,4 @@
+import { emit } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import * as api from '@/lib/api'
@@ -32,6 +33,7 @@ export const useAppStore = defineStore('app', () => {
   const trashModalOpen = ref(false)
   const trashItems = ref<any[]>([])
   const trashLoading = ref(false)
+  const trashError = ref('')
 
   // About Modal
   const aboutModalOpen = ref(false)
@@ -81,12 +83,7 @@ export const useAppStore = defineStore('app', () => {
         sessionsStore.selectLive()
       }
       sessionMonitorStore.initialize()
-      sessionsStore.isLoading = true
-      try {
-        await sessionsStore.refreshPlatforms()
-      } finally {
-        sessionsStore.isLoading = false
-      }
+      await sessionsStore.refreshPlatforms()
     }
   }
 
@@ -101,11 +98,13 @@ export const useAppStore = defineStore('app', () => {
 
   async function openTrash() {
     trashLoading.value = true
+    trashError.value = ''
     trashModalOpen.value = true
     try {
       trashItems.value = await api.listTrash()
       trashCount.value = trashItems.value.length
-    } catch {
+    } catch (e: any) {
+      trashError.value = e?.SyncError || e?.message || String(e)
       trashItems.value = []
       trashCount.value = 0
     } finally {
@@ -113,8 +112,8 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function restoreTrash(id: string, overwrite = false) {
-    await api.restoreTrashItem(id, overwrite)
+  async function restoreTrash(id: string, overwrite = false, newName?: string) {
+    await api.restoreTrashItem(id, overwrite, newName)
     await openTrash()
     const pluginsStore = usePluginsStore()
     await pluginsStore.refreshPlatforms()
@@ -176,7 +175,6 @@ export const useAppStore = defineStore('app', () => {
     // repaints immediately instead of waiting for the next open.
     void (async () => {
       try {
-        const { emit } = await import('@tauri-apps/api/event')
         await emit('theme-changed', theme.value)
       } catch {
         // Browser preview has no Tauri event bus.
@@ -192,7 +190,7 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     currentTab, currentView, sidebarCollapsed, appVersion, trashCount, locale,
-    trashModalOpen, trashItems, trashLoading,
+    trashModalOpen, trashItems, trashLoading, trashError,
     aboutModalOpen, availableUpdate,
     updateStatus, updateProgress, updateDownloaded, updateTotal, updateError, updateInfo, updateDownloadSource,
     isDownloading, resetUpdateState,

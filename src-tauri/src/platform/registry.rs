@@ -33,8 +33,8 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
         },
         PlatformDef {
             id: "cursor".into(),
-            display_name: "Cursor".into(),
-            description: "Cursor IDE custom skills".into(),
+            display_name: "Grok Build IDE".into(),
+            description: "Grok Build IDE (formerly Cursor) skills".into(),
             presence_path: home.join(".cursor"),
             skill_dir: join_relative(home.clone(), ".cursor/skills"),
         },
@@ -47,8 +47,8 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
         },
         PlatformDef {
             id: "grok-build".into(),
-            display_name: "Grok Build".into(),
-            description: "xAI Grok Build agent skills".into(),
+            display_name: "Grok Build TUI".into(),
+            description: "xAI Grok Build TUI agent skills".into(),
             presence_path: home.join(".grok"),
             skill_dir: join_relative(home.clone(), ".grok/skills"),
         },
@@ -100,6 +100,13 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
                 .join("skills"),
         },
         PlatformDef {
+            id: "pi".into(),
+            display_name: "Pi".into(),
+            description: "Pi coding agent skills".into(),
+            presence_path: home.join(".pi"),
+            skill_dir: join_relative(home.clone(), ".pi/agent/skills"),
+        },
+        PlatformDef {
             id: "omp".into(),
             display_name: "Oh My Pi".into(),
             description: "Oh My Pi (omp) coding agent skills".into(),
@@ -129,6 +136,9 @@ pub fn workspace_skill_dir(platform_id: &str, workspace: &std::path::Path) -> Op
     // mirror of its global ~/.gemini/config/skills layout.
     if platform_id == "antigravity" {
         return Some(join_relative(workspace.to_path_buf(), ".agents/skills"));
+    }
+    if platform_id == "pi" {
+        return Some(join_relative(workspace.to_path_buf(), ".pi/skills"));
     }
     // omp mirrors its agent dir globally (~/.omp/agent/skills) but drops the
     // `agent` segment at project level (<workspace>/.omp/skills).
@@ -191,6 +201,7 @@ pub fn get_supported_agents(config: &crate::config::Config) -> Vec<SupportedAgen
                 candidates.push(home.join(".dsh"));
                 ("~/.dsh", candidates)
             }
+            "pi" => ("~/.pi", vec![home.join(".pi")]),
             "omp" => ("~/.omp", vec![home.join(".omp")]),
             "opencode" => (
                 "~/.config/opencode",
@@ -324,6 +335,7 @@ mod tests {
                 "workbuddy",
                 "kiro",
                 "dsh",
+                "pi",
                 "omp",
                 "opencode",
             ]
@@ -342,6 +354,7 @@ mod tests {
     #[test]
     fn omp_workspace_skills_drop_the_agent_segment() {
         let root = PathBuf::from("/tmp/example-project");
+        assert_eq!(workspace_skill_dir("pi", &root), Some(root.join(".pi/skills")));
         assert_eq!(
             workspace_skill_dir("omp", &root),
             Some(root.join(".omp").join("skills"))
@@ -353,7 +366,7 @@ mod tests {
         let config = crate::config::Config::default();
         let agents = get_supported_agents(&config);
         // "shared" is omitted as it is the shared skill directory, not a configurable agent.
-        assert_eq!(agents.len(), 13);
+        assert_eq!(agents.len(), 14);
         assert_eq!(agents[0].id, "codex");
         assert_eq!(agents[0].user_dir_display, "~/.codex");
         assert_eq!(agents[1].id, "claude-code");

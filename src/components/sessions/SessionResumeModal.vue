@@ -105,6 +105,9 @@ watch(() => props.show, async open => {
             {{ copied ? t('action.copied') : t('action.copy') }}
           </button>
         </div>
+        <p v-if="platformId === 'cursor'" class="ah-resume-command__note">
+          {{ t('session.resume_cursor_note') }}
+        </p>
         <p v-if="isWindows" class="ah-resume-command__note">
           {{ t('session.resume_command_windows_note') }}
         </p>

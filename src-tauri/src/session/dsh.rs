@@ -378,79 +378,7 @@ pub fn list_dsh_sessions_all() -> Result<Vec<SessionSummary>, String> {
         if log.header.is_subagent {
             continue;
         }
-        let session_id = if log.header.id.is_empty() {
-            file.session_id.clone()
-        } else {
-            log.header.id.clone()
-        };
-        let pc = load_dsh_session_projcache(&session_id, &file.session_id);
-        let title = pc
-            .as_ref()
-            .and_then(|s| projcache_row(s, "title"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .or_else(|| last_session_title(&log))
-            .unwrap_or_else(|| {
-                first_user_text(&log)
-                    .map(|text| truncate_chars(&text, 80))
-                    .unwrap_or_else(|| file.session_id.clone())
-            });
-        let updated_at = pc
-            .as_ref()
-            .and_then(|s| projcache_row(s, "sessionListMetadata"))
-            .and_then(|v| v.get("lastPromptAt"))
-            .and_then(|v| v.as_i64())
-            .or_else(|| {
-                fs::metadata(&file.log_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(system_time_to_ms)
-            })
-            .unwrap_or_default();
-        let message_count = pc
-            .as_ref()
-            .and_then(|s| projcache_row(s, "sessionStats"))
-            .and_then(|v| v.get("turns"))
-            .and_then(|v| v.as_u64())
-            .map(|turns| turns.min(u32::MAX as u64) as u32);
-        let tokens_used = pc
-            .as_ref()
-            .and_then(|s| projcache_row(s, "tokenUsage"))
-            .and_then(|v| v.get("totals"))
-            .and_then(|totals| {
-                let sum = |key: &str| totals.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
-                Some(
-                    sum("uncachedInputTokens")
-                        + sum("cacheReadTokens")
-                        + sum("cacheWriteTokens")
-                        + sum("outputTokens"),
-                )
-            })
-            .filter(|total| *total > 0);
-
-        let project_path = log
-            .header
-            .cwd
-            .as_deref()
-            .and_then(crate::paths::normalize_project_path_display)
-            .or_else(|| log.header.cwd.clone())
-            .unwrap_or_default();
-        let model = first_assistant_model(&log);
-        let started_at = log.header.created_at;
-
-        sessions.push(SessionSummary {
-            id: session_id,
-            title,
-            project_path,
-            model,
-            started_at,
-            updated_at,
-            message_count,
-            tokens_used,
-            platform_id: PLATFORM_ID.to_string(),
-            source: None,
-        });
+        sessions.push(summary_from_log(&file, &log));
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(sessions)
@@ -537,51 +465,116 @@ pub fn last_dsh_messages(
     Ok((last_user, last_assistant))
 }
 
-pub fn search_dsh_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::models::SessionSearchResult>, String> {
-    let mut results = Vec::new();
-    for file in list_dsh_session_files() {
+fn summary_from_log(file: &DshSessionFile, log: &DshLog) -> SessionSummary {
+    let session_id = if log.header.id.is_empty() {
+        file.session_id.clone()
+    } else {
+        log.header.id.clone()
+    };
+    let pc = load_dsh_session_projcache(&session_id, &file.session_id);
+    let title = pc
+        .as_ref()
+        .and_then(|s| projcache_row(s, "title"))
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| last_session_title(log))
+        .unwrap_or_else(|| {
+            first_user_text(log)
+                .map(|text| truncate_chars(&text, 80))
+                .unwrap_or_else(|| file.session_id.clone())
+        });
+    let updated_at = pc
+        .as_ref()
+        .and_then(|s| projcache_row(s, "sessionListMetadata"))
+        .and_then(|v| v.get("lastPromptAt"))
+        .and_then(|v| v.as_i64())
+        .or_else(|| {
+            fs::metadata(&file.log_path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(system_time_to_ms)
+        })
+        .unwrap_or_default();
+    let message_count = pc
+        .as_ref()
+        .and_then(|s| projcache_row(s, "sessionStats"))
+        .and_then(|v| v.get("turns"))
+        .and_then(|v| v.as_u64())
+        .map(|turns| turns.min(u32::MAX as u64) as u32);
+    let tokens_used = pc
+        .as_ref()
+        .and_then(|s| projcache_row(s, "tokenUsage"))
+        .and_then(|v| v.get("totals"))
+        .and_then(|totals| {
+            let sum = |key: &str| totals.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+            Some(
+                sum("uncachedInputTokens")
+                    + sum("cacheReadTokens")
+                    + sum("cacheWriteTokens")
+                    + sum("outputTokens"),
+            )
+        })
+        .filter(|total| *total > 0);
+
+    let project_path = log
+        .header
+        .cwd
+        .as_deref()
+        .and_then(crate::paths::normalize_project_path_display)
+        .or_else(|| log.header.cwd.clone())
+        .unwrap_or_default();
+    let model = first_assistant_model(&log);
+    let started_at = log.header.created_at;
+
+    SessionSummary {
+        id: session_id,
+        title,
+        project_path,
+        model,
+        started_at,
+        updated_at,
+        message_count,
+        tokens_used,
+        platform_id: PLATFORM_ID.to_string(),
+        source: None,
+    }
+}
+
+pub(super) fn search_dsh_messages(search: &mut super::search::Search) -> Result<(), String> {
+    let mut files = list_dsh_session_files();
+    if let Some(id) = search.selected_id() {
+        if let Some(index) = files.iter().position(|f| f.session_id == id) {
+            files.swap(0, index);
+            files.truncate(1);
+        }
+    }
+    files.sort_by_cached_key(|file| {
+        (
+            std::cmp::Reverse(file.log_path.metadata().and_then(|m| m.modified()).ok()),
+            file.session_id.clone(),
+        )
+    });
+    for file in files {
+        if search.stop()? {
+            break;
+        }
+        if search.skip_file() {
+            continue;
+        }
         let Ok(log) = decode_dsh_log(&file.log_path) else {
+            search.skipped_file(true);
             continue;
         };
         if log.header.is_subagent {
+            search.skipped_file(false);
             continue;
         }
-        let sid = if log.header.id.is_empty() {
-            file.session_id.clone()
-        } else {
-            log.header.id.clone()
-        };
-        let title = load_dsh_session_projcache(&sid, &file.session_id)
-            .as_ref()
-            .and_then(|s| projcache_row(s, "title"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .or_else(|| last_session_title(&log))
-            .unwrap_or_else(|| file.session_id.clone());
-        let project_path = log
-            .header
-            .cwd
-            .as_deref()
-            .and_then(crate::paths::normalize_project_path_display)
-            .or_else(|| log.header.cwd.clone())
-            .unwrap_or_default();
-        for message in collect_dsh_messages(&log) {
-            if message.matches_query(query_lower) {
-                results.push(crate::session::models::SessionSearchResult {
-                    session_id: sid.clone(),
-                    session_title: title.clone(),
-                    project_path: project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message,
-                });
-            }
-        }
+        search.visit(&summary_from_log(&file, &log), || {
+            Ok(collect_dsh_messages(&log))
+        })?;
     }
-    results.sort_by(|a, b| b.message.timestamp.cmp(&a.message.timestamp));
-    Ok(results)
+    Ok(())
 }
 
 /// Delete a session: remove its directory, then drop the id from DSH's own

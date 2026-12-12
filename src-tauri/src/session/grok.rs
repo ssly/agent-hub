@@ -25,12 +25,7 @@ pub fn get_grok_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let root = grok_sessions_dir()?;
-    let dir = find_grok_session_dir_in(&root, session_id)?;
-    let fallback_ts = read_grok_summary(&dir.join("summary.json"))
-        .map(|summary| summary.started_at)
-        .unwrap_or(0);
-    read_grok_messages_from_jsonl(&dir.join("chat_history.jsonl"), fallback_ts, offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn delete_grok_session(session_id: &str) -> Result<(), String> {
@@ -80,38 +75,6 @@ pub fn last_grok_messages(
     }
 
     Ok((last_user, last_assistant))
-}
-
-pub fn search_grok_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let root = grok_sessions_dir()?;
-    let sessions = collect_grok_sessions()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(dir) = find_grok_session_dir_in(&root, &session.id) else {
-            continue;
-        };
-        if let Ok(messages) = read_grok_messages_from_jsonl(
-            &dir.join("chat_history.jsonl"),
-            session.started_at,
-            0,
-            999999,
-        ) {
-            for msg in messages {
-                if msg.matches_query(query_lower) {
-                    results.push(crate::session::SessionSearchResult {
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_path: session.project_path.clone(),
-                        platform_id: PLATFORM_ID.to_string(),
-                        message: msg,
-                    });
-                }
-            }
-        }
-    }
-    Ok(results)
 }
 
 fn collect_grok_sessions() -> Result<Vec<SessionSummary>, String> {
@@ -258,7 +221,7 @@ fn parse_grok_summary(
 /// `summary.json`'s `info.id` for possible future naming differences.
 fn find_grok_session_dir_in(root: &Path, session_id: &str) -> Result<PathBuf, String> {
     if !root.exists() {
-        return Err("Grok session directory not found: ~/.grok/sessions".to_string());
+        return Err("Grok Build TUI session directory not found: ~/.grok/sessions".to_string());
     }
 
     let project_entries = fs::read_dir(root).map_err(|err| err.to_string())?;
@@ -312,60 +275,60 @@ fn find_grok_session_dir_in(root: &Path, session_id: &str) -> Result<PathBuf, St
         }
     }
 
-    Err(format!("Grok session not found for id: {}", session_id))
+    Err(format!("Grok Build TUI session not found for id: {}", session_id))
 }
 
 fn delete_grok_session_in_dir(root: &Path, session_id: &str) -> Result<(), String> {
     let dir = find_grok_session_dir_in(root, session_id)?;
     fs::remove_dir_all(&dir)
-        .map_err(|err| format!("Failed to delete Grok session {}: {}", dir.display(), err))
+        .map_err(|err| format!("Failed to delete Grok Build TUI session {}: {}", dir.display(), err))
 }
 
+#[cfg(test)]
 fn read_grok_messages_from_jsonl(
     path: &Path,
     fallback_ts: i64,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut matched = 0usize;
-    let page_limit = limit.max(1);
-    let mut pending_thinking = String::new();
+    super::jsonl::page(offset, limit, |emit| visit_file(path, fallback_ts, emit))
+}
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if let Some(thinking) = extract_grok_reasoning(&value) {
-            push_pending_thinking(&mut pending_thinking, &thinking);
-            continue;
-        }
-        let Some(mut message) = parse_grok_message_line(&value, fallback_ts) else {
-            continue;
-        };
-        if message.role == "assistant" {
-            message.thinking = take_pending_thinking(&mut pending_thinking);
-        } else {
-            pending_thinking.clear();
-        }
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let root = grok_sessions_dir()?;
+    let dir = find_grok_session_dir_in(&root, session_id)?;
+    let fallback_ts = read_grok_summary(&dir.join("summary.json"))
+        .map(|summary| summary.started_at)
+        .unwrap_or(0);
+    visit_file(&dir.join("chat_history.jsonl"), fallback_ts, emit)
+}
 
-        if matched >= offset {
-            messages.push(message);
-            if messages.len() >= page_limit {
-                break;
+fn visit_file(
+    path: &Path,
+    fallback_ts: i64,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let mut pending = String::new();
+    super::jsonl::visit(
+        path,
+        |value| {
+            if let Some(thinking) = extract_grok_reasoning(value) {
+                push_pending_thinking(&mut pending, &thinking);
+                return None;
             }
-        }
-        matched += 1;
-    }
-
-    Ok(messages)
+            let mut message = parse_grok_message_line(value, fallback_ts)?;
+            if message.role == "assistant" {
+                message.thinking = take_pending_thinking(&mut pending);
+            } else {
+                pending.clear();
+            }
+            Some(message)
+        },
+        emit,
+    )
 }
 
 /// chat_history.jsonl records: `system` is skipped; `reasoning` is buffered

@@ -4,7 +4,6 @@ import { useMcpStore } from '@/stores/mcp'
 import { useAppStore } from '@/stores/app'
 import { usePluginsStore } from '@/stores/plugins'
 import { useToast } from '@/composables/useToast'
-import * as api from '@/lib/api'
 import { ref, computed, watch } from 'vue'
 import { highlightText } from '@/lib/utils'
 import AppModal from '@/components/ui/AppModal.vue'
@@ -31,6 +30,11 @@ const displayedServers = computed(() => {
   })
 })
 
+function errorText(e: any) {
+  const msg = e?.SyncError || e?.NotFound || e?.message || String(e)
+  return ['config_changed', 'server_exists'].includes(msg) ? t('mcp.' + msg) : msg
+}
+
 const newServerName = ref('')
 const newServerConfig = ref('')
 
@@ -42,18 +46,21 @@ const deleteConfirmName = ref<string | null>(null)
 
 // Detail modal: clicking a server row opens its config in a modal
 // (same interaction pattern as the Accounts tab).
+const reveal = ref(false)
+const detailError = ref('')
 const detailModalOpen = ref(false)
 const detailServerName = ref('')
 
 async function openServerDetail(name: string) {
+  reveal.value = false
+  detailError.value = ''
   detailServerName.value = name
   detailModalOpen.value = true
   if (!store.serverDetails[name] && store.selectedPlatformId) {
     try {
-      const detail = await api.getMcpServer(store.selectedPlatformId, name, store.workspaceDirectory)
-      store.serverDetails[name] = { config_text: detail.config_text, format: detail.format }
+      await store.loadDetail(name)
     } catch (e: any) {
-      showToast(String(e?.message || e), 'error')
+      if (detailServerName.value === name) detailError.value = errorText(e)
     }
   }
 }
@@ -103,12 +110,13 @@ async function handleCreateServer() {
   if (!name) return
   try {
     await store.createServer(name, config)
+    void pluginsStore.invalidateSearch()
     store.addModalOpen = false
     newServerName.value = ''
     newServerConfig.value = defaultConfigTemplate(selectedFormat.value, store.selectedPlatformId || undefined)
     showToast(t('mcp.saved'), 'success')
   } catch (e: any) {
-    const msg = String(e?.message || e)
+    const msg = errorText(e)
     if (msg.includes('TOML')) {
       showToast(t('mcp.only_toml'), 'error')
     } else if (msg.includes('JSON')) {
@@ -130,10 +138,11 @@ async function handleConfirmDelete() {
   deleteConfirmName.value = null
   try {
     await store.deleteServer(name)
+    void pluginsStore.invalidateSearch()
     appStore.refreshTrashCount()
     showToast(t('mcp.deleted'), 'success')
   } catch (e: any) {
-    showToast(String(e?.message || e), 'error')
+    showToast(errorText(e), 'error')
   }
 }
 
@@ -142,7 +151,7 @@ async function handleConfirmDelete() {
 // client-side wrapping is needed.
 function displayConfig(name: string): string {
   const detail = store.serverDetails[name]
-  return detail?.config_text ?? ''
+  return (reveal.value ? detail?.config_text : detail?.preview) ?? ''
 }
 
 // --- Edit modal flow ---
@@ -160,30 +169,14 @@ async function handleEditSave() {
   if (!name || !text || !store.selectedPlatformId) return
   const detail = store.serverDetails[name]
   try {
-    let saveText = text
-    if (detail?.format !== 'toml') {
-      // JSON: strip the `{ "<name>": ... }` wrapper if present
-      const parsed = JSON.parse(text)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 1 && parsed[name]) {
-        saveText = JSON.stringify(parsed[name], null, 2)
-      } else {
-        saveText = JSON.stringify(parsed, null, 2)
-      }
-    } else {
-      // TOML: strip the outer `[mcp_servers.<name>]` wrapper lines so the
-      // importer receives just the server's inner config.
-      saveText = stripTomlHeader(text, name)
-    }
-    await store.createServer(name, saveText)
+    if (!detail) throw new Error('config_changed')
+    // The parser needs the top-level TOML header to keep sibling keys and subtables together.
+    await store.createServer(name, text, detail.config_text)
+    void pluginsStore.invalidateSearch()
     editModalOpen.value = false
-    // Refresh the edited server's detail so the read-only view stays in sync.
-    try {
-      const newDetail = await api.getMcpServer(store.selectedPlatformId, name)
-      store.serverDetails[name] = { config_text: newDetail.config_text, format: newDetail.format }
-    } catch { /* ignore refresh error */ }
     showToast(t('mcp.saved'), 'success')
   } catch (e: any) {
-    const msg = String(e?.message || e)
+    const msg = errorText(e)
     if (msg.includes('TOML')) {
       showToast(t('mcp.only_toml'), 'error')
     } else if (msg.includes('JSON')) {
@@ -194,23 +187,12 @@ async function handleEditSave() {
   }
 }
 
-// Remove the leading `[mcp_servers.<name>]` line (and any blank line after it)
-// from a TOML config snippet. The inner subtables like `[mcp_servers.<name>.env]`
-// are preserved — the importer's `parse_server_config_input_with_format` knows
-// how to unwrap nested keys via the mcp_key.
-function stripTomlHeader(text: string, name: string): string {
-  const header = `[mcp_servers.${name}]`
-  const lines = text.split('\n')
-  let i = 0
-  // Skip the leading server header line + any immediately following blank lines.
-  if (lines[i]?.trim() === header) {
-    i++
-    while (i < lines.length && lines[i].trim() === '') {
-      i++
-    }
-  }
-  return lines.slice(i).join('\n').trim()
-}
+watch(() => [store.selectedPlatformId, store.workspaceDirectory], () => {
+  detailModalOpen.value = false
+  editModalOpen.value = false
+  deleteConfirmName.value = null
+  newServerName.value = ''
+})
 </script>
 
 <template>
@@ -225,7 +207,11 @@ function stripTomlHeader(text: string, name: string): string {
         <div v-if="!props.embedded && !isReadOnlyPlatform" class="flex justify-end mb-4">
           <button class="btn btn-primary btn-sm" @click="store.addModalOpen = true">+ {{ t('mcp.add') }}</button>
         </div>
-        <div v-if="store.servers.length === 0" class="flex flex-col items-center justify-center py-12 text-center">
+        <div v-if="store.loadError" class="p-3 text-sm" role="alert">
+          {{ store.loadError }}
+          <button class="btn btn-secondary" @click="store.selectPlatform(store.selectedPlatformId!)">{{ t('action.refresh') }}</button>
+        </div>
+        <div v-else-if="store.servers.length === 0" class="flex flex-col items-center justify-center py-12 text-center">
           <p style="color: var(--ink-3)">{{ t('mcp.no_servers') }}</p>
         </div>
         <div v-else-if="displayedServers.length === 0" class="flex flex-col items-center justify-center py-12 text-center">
@@ -257,7 +243,11 @@ function stripTomlHeader(text: string, name: string): string {
           width-class="w-[44rem]"
           @close="closeServerDetail"
         >
-          <AppLoading v-if="!store.serverDetails[detailServerName]" class="py-12" :size="40">
+          <div v-if="detailError" role="alert">
+            {{ detailError }}
+            <button class="btn btn-secondary" @click="openServerDetail(detailServerName)">{{ t('action.refresh') }}</button>
+          </div>
+          <AppLoading v-else-if="!store.serverDetails[detailServerName]" class="py-12" :size="40">
             {{ t('switch.content_loading') }}
           </AppLoading>
           <div v-else class="ah-config-view-wrap ah-config-view-wrap--fill">
@@ -269,9 +259,12 @@ function stripTomlHeader(text: string, name: string): string {
           <template #footer>
             <div class="flex items-center gap-2 w-full">
               <template v-if="!isReadOnlyPlatform">
-                <button class="btn btn-danger" @click="handleDetailDelete">{{ t('mcp.delete') }}</button>
+                <button :disabled="!store.serverDetails[detailServerName]" class="btn btn-danger" @click="handleDetailDelete">{{ t('mcp.delete') }}</button>
               </template>
               <div class="flex-1" />
+              <button v-if="store.serverDetails[detailServerName]" class="btn btn-secondary" @click="reveal = !reveal">
+                {{ t(reveal ? 'mcp.hide_values' : 'mcp.show_values') }}
+              </button>
               <button class="btn btn-secondary" @click="closeServerDetail">{{ t('action.close') }}</button>
               <button
                 v-if="!isReadOnlyPlatform && store.serverDetails[detailServerName]"

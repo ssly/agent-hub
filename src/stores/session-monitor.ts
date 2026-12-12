@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as api from '@/lib/api'
@@ -35,6 +36,7 @@ export type MonitorAgent =
   | 'workbuddy'
   | 'kiro'
   | 'dsh'
+  | 'pi'
   | 'omp'
   | 'opencode'
 /** Same relative order as platform/registry.rs (skip Shared). */
@@ -50,6 +52,7 @@ export const MONITOR_AGENTS: MonitorAgent[] = [
   'workbuddy',
   'kiro',
   'dsh',
+  'pi',
   'omp',
   'opencode',
 ]
@@ -72,6 +75,7 @@ export const MONITOR_AGENT_PLATFORM: Partial<Record<MonitorAgent, string>> = {
   workbuddy: 'workbuddy',
   kiro: 'kiro',
   dsh: 'dsh',
+  pi: 'pi',
   omp: 'omp',
   opencode: 'opencode',
 }
@@ -149,6 +153,7 @@ const CHANGED_EVENTS: Record<MonitorAgent, string> = {
   workbuddy: 'session-monitor:workbuddy-changed',
   kiro: 'session-monitor:kiro-changed',
   dsh: 'session-monitor:dsh-changed',
+  pi: 'session-monitor:pi-changed',
   omp: 'session-monitor:omp-changed',
   opencode: 'session-monitor:opencode-changed',
 }
@@ -165,6 +170,7 @@ const snapshotApi: Record<MonitorAgent, () => Promise<MonitorSnapshot>> = {
   workbuddy: api.getWorkbuddySessionMonitorSnapshot,
   kiro: api.getKiroSessionMonitorSnapshot,
   dsh: api.getDshSessionMonitorSnapshot,
+  pi: api.getPiSessionMonitorSnapshot,
   omp: api.getOmpSessionMonitorSnapshot,
   opencode: api.getOpencodeSessionMonitorSnapshot,
 }
@@ -181,6 +187,7 @@ const deleteSessionApi: Record<MonitorAgent, (sessionId: string) => Promise<void
   workbuddy: api.deleteWorkbuddySessionMonitorSession,
   kiro: api.deleteKiroSessionMonitorSession,
   dsh: api.deleteDshSessionMonitorSession,
+  pi: api.deletePiSessionMonitorSession,
   omp: api.deleteOmpSessionMonitorSession,
   opencode: api.deleteOpencodeSessionMonitorSession,
 }
@@ -245,6 +252,11 @@ const hookApi: Record<HookAgent, {
     preview: api.previewDshHookChange,
     apply: api.applyDshHookChange,
   },
+  pi: {
+    status: api.getPiHookStatus,
+    preview: api.previewPiHookChange,
+    apply: api.applyPiHookChange,
+  },
   omp: {
     status: api.getOmpHookStatus,
     preview: api.previewOmpHookChange,
@@ -279,6 +291,7 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
     workbuddy: emptySnapshot(),
     kiro: emptySnapshot(),
     dsh: emptySnapshot(),
+    pi: emptySnapshot(),
     omp: emptySnapshot(),
     opencode: emptySnapshot(),
   })
@@ -294,6 +307,7 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
     workbuddy: null,
     kiro: null,
     dsh: null,
+    pi: null,
     omp: null,
     opencode: null,
   })
@@ -516,10 +530,8 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
   async function ensureListeners() {
     if (listenersReady) return
     listenersReady = true
-    const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
-    if (!isTauri) return
+    if (!api.isTauri) return
     try {
-      const { listen } = await import('@tauri-apps/api/event')
       unlisten = await Promise.all(
         MONITOR_AGENTS.map(agent =>
           listen<MonitorSnapshot>(CHANGED_EVENTS[agent], event => {
@@ -541,8 +553,7 @@ export const useSessionMonitorStore = defineStore('session-monitor', () => {
   async function loadAvailability(force = false) {
     if (availabilityRequested && !force) return
     availabilityRequested = true
-    const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
-    if (!isTauri) return
+    if (!api.isTauri) return
     try {
       const ids = await api.listAvailableMonitorAgents()
       availableAgents.value = MONITOR_AGENTS.filter(agent => ids.includes(agent))

@@ -3,7 +3,7 @@
 //! OpenCode (anomalyco / SST, v2.x) stores its sessions in a local SQLite database at
 //! `~/.local/share/opencode/opencode.db` using `session_v2` and `session_message` tables.
 
-use crate::session::models::{SessionMessage, SessionSearchResult, SessionSummary};
+use crate::session::models::{SessionMessage, SessionSummary};
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -374,35 +374,6 @@ fn delete_opencode_session_in_db(db_path: &Path, session_id: &str) -> Result<(),
         return Err(format!("session '{}' not found", session_id));
     }
     Ok(())
-}
-
-pub fn search_opencode_messages(
-    query_lower: &str,
-) -> Result<Vec<SessionSearchResult>, String> {
-    let sessions = list_opencode_sessions_all()?;
-    let db_path = opencode_db_path()?;
-    if !db_path.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(messages) = get_opencode_messages(&session.id, 0, usize::MAX) else {
-            continue;
-        };
-        for msg in messages {
-            if msg.content.to_lowercase().contains(query_lower) {
-                results.push(SessionSearchResult {
-                    session_id: session.id.clone(),
-                    session_title: session.title.clone(),
-                    project_path: session.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message: msg,
-                });
-            }
-        }
-    }
-    Ok(results)
 }
 
 #[cfg(test)]

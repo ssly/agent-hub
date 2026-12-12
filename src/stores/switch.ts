@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as api from '@/lib/api'
@@ -201,10 +202,9 @@ export const useSwitchStore = defineStore('switch', () => {
   // view shows the same numbers. Refreshers no-op for non-selected agents.
   let usageListenerReady = false
   async function ensureUsageListener() {
-    if (usageListenerReady || import.meta.env.MODE === 'web') return
+    if (usageListenerReady || !api.isTauri) return
     usageListenerReady = true
     try {
-      const { listen } = await import('@tauri-apps/api/event')
       await listen<{ provider: string }>('usage-refreshed', event => {
         if (event.payload.provider === 'codex') void refreshCodexUsage(false)
         if (event.payload.provider === 'claude-code') void refreshClaudeUsage(false)

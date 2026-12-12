@@ -40,6 +40,7 @@ pub struct PlatformView {
     pub display_name: String,
     pub description: String,
     pub skill_dir: String,
+    pub workspace_skill_dir: Option<String>,
 }
 
 impl From<&Platform> for PlatformView {
@@ -49,12 +50,19 @@ impl From<&Platform> for PlatformView {
             display_name: p.display_name.clone(),
             description: p.description.clone(),
             skill_dir: p.skill_dir.display().to_string(),
+            workspace_skill_dir: crate::platform::workspace_skill_dir(
+                &p.id,
+                std::path::Path::new(""),
+            )
+            .map(|path| path.display().to_string()),
         }
     }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SkillSummary {
+    pub entry: String,
+    pub flat: bool,
     pub name: String,
     pub folder: String,
     pub version: Option<String>,
@@ -68,6 +76,13 @@ pub struct SkillSummary {
 impl From<&Skill> for SkillSummary {
     fn from(s: &Skill) -> Self {
         Self {
+            entry: s
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            flat: s.path == s.skill_file,
             name: s.name.clone(),
             folder: s.folder.clone(),
             version: s.version.clone(),
@@ -85,6 +100,8 @@ impl From<&Skill> for SkillSummary {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SkillDetail {
+    pub entry: String,
+    pub flat: bool,
     pub name: String,
     pub folder: String,
     pub version: Option<String>,
@@ -102,6 +119,13 @@ pub struct SkillDetail {
 impl From<&Skill> for SkillDetail {
     fn from(s: &Skill) -> Self {
         Self {
+            entry: s
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            flat: s.path == s.skill_file,
             name: s.name.clone(),
             folder: s.folder.clone(),
             version: s.version.clone(),
@@ -151,11 +175,19 @@ pub enum CommandError {
 
 // --- Helpers ---
 
-fn find_skill<'a>(platform: &'a Platform, skill_name: &str, folder: &str) -> Option<&'a Skill> {
-    platform
-        .skills
-        .iter()
-        .find(|sk| sk.name == skill_name && sk.folder == folder)
+fn find_skill<'a>(
+    platform: &'a Platform,
+    skill_name: &str,
+    folder: &str,
+    entry: Option<&str>,
+) -> Option<&'a Skill> {
+    let mut matches = platform.skills.iter().filter(|sk| {
+        sk.name == skill_name
+            && sk.folder == folder
+            && entry.is_none_or(|id| sk.path.file_name() == Some(std::ffi::OsStr::new(id)))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 fn resolve_workspace_dir(workspace_dir: Option<&str>) -> Result<Option<PathBuf>, CommandError> {
@@ -224,10 +256,13 @@ pub fn set_enabled_agents(
     agent_ids: Vec<String>,
 ) -> Result<Vec<crate::platform::SupportedAgentInfo>, CommandError> {
     let mut s = state.lock().unwrap();
-    s.config.general.enabled_platforms = Some(agent_ids);
-    s.config
-        .save()
-        .map_err(|e| CommandError::SyncError(format!("Failed to save config: {e}")))?;
+    let previous = s.config.general.enabled_platforms.replace(agent_ids);
+    if let Err(e) = s.config.save() {
+        s.config.general.enabled_platforms = previous;
+        return Err(CommandError::SyncError(format!(
+            "Failed to save config: {e}"
+        )));
+    }
     s.platforms = crate::platform::discover_platforms(&s.config);
     crate::platform::ensure_all_skills_loaded(&mut s.platforms);
     Ok(crate::platform::get_supported_agents(&s.config))
@@ -238,11 +273,18 @@ pub fn get_platform_skills(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     workspace_dir: Option<String>,
-) -> Vec<SkillSummary> {
+) -> Result<Vec<SkillSummary>, CommandError> {
     let mut s = state.lock().unwrap();
-    scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())
-        .map(|platform| platform.skills.iter().map(SkillSummary::from).collect())
-        .unwrap_or_default()
+    let platform = scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())?;
+    if let Err(e) = std::fs::read_dir(&platform.skill_dir) {
+        if e.kind() != std::io::ErrorKind::NotFound || platform.skill_dir.is_symlink() {
+            return Err(CommandError::SyncError(format!(
+                "{}: {e}",
+                platform.skill_dir.display()
+            )));
+        }
+    }
+    Ok(platform.skills.iter().map(SkillSummary::from).collect())
 }
 
 #[tauri::command]
@@ -250,23 +292,19 @@ pub fn refresh_platform_skills(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     workspace_dir: Option<String>,
-) -> Vec<SkillSummary> {
-    let mut s = state.lock().unwrap();
+) -> Result<Vec<SkillSummary>, CommandError> {
     if workspace_dir
         .as_deref()
-        .is_some_and(|value| !value.is_empty())
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
     {
-        return scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())
-            .map(|platform| platform.skills.iter().map(SkillSummary::from).collect())
-            .unwrap_or_default();
+        let mut s = state.lock().unwrap();
+        if let Some(p) = s.platforms.iter_mut().find(|p| p.id == platform_id) {
+            crate::platform::invalidate_platform_skills(p);
+        }
     }
-    if let Some(p) = s.platforms.iter_mut().find(|p| p.id == platform_id) {
-        crate::platform::invalidate_platform_skills(p);
-        crate::platform::load_platform_skills(p);
-        p.skills.iter().map(SkillSummary::from).collect()
-    } else {
-        Vec::new()
-    }
+    get_platform_skills(state, platform_id, workspace_dir)
 }
 
 #[tauri::command]
@@ -274,12 +312,13 @@ pub fn get_skill_detail(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     skill_name: String,
+    entry: Option<String>,
     folder: String,
     workspace_dir: Option<String>,
 ) -> Result<SkillDetail, CommandError> {
     let mut s = state.lock().unwrap();
     let platform = scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())?;
-    let skill = find_skill(&platform, &skill_name, &folder)
+    let skill = find_skill(&platform, &skill_name, &folder, entry.as_deref())
         .ok_or_else(|| CommandError::NotFound(format!("Skill {} not found", skill_name)))?;
     Ok(SkillDetail::from(skill))
 }
@@ -293,15 +332,20 @@ pub fn open_skill_folder(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     skill_name: String,
+    entry: Option<String>,
     folder: String,
     workspace_dir: Option<String>,
 ) -> Result<(), CommandError> {
     let mut s = state.lock().unwrap();
     let platform = scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())?;
-    let skill = find_skill(&platform, &skill_name, &folder)
+    let skill = find_skill(&platform, &skill_name, &folder, entry.as_deref())
         .ok_or_else(|| CommandError::NotFound(format!("Skill {} not found", skill_name)))?;
 
-    let path = &skill.path;
+    let path = if skill.path.is_file() {
+        skill.path.parent().unwrap_or(&skill.path)
+    } else {
+        &skill.path
+    };
     if !path.exists() {
         return Err(CommandError::General(format!(
             "Skill path does not exist: {}",
@@ -370,6 +414,7 @@ pub fn sync_skill_cmd(
     source_platform_id: String,
     target_platform_id: String,
     skill_name: String,
+    entry: Option<String>,
     folder: String,
     overwrite: bool,
     mode: Option<String>,
@@ -394,7 +439,7 @@ pub fn sync_skill_cmd(
             .iter()
             .find(|p| p.id == target_platform_id)
             .ok_or_else(|| CommandError::NotFound("Target platform not found".into()))?;
-        let skill = find_skill(source_platform, &skill_name, &folder)
+        let skill = find_skill(source_platform, &skill_name, &folder, entry.as_deref())
             .cloned()
             .ok_or_else(|| CommandError::NotFound("Source skill not found".into()))?;
         (skill, target.clone())
@@ -462,7 +507,7 @@ pub fn sync_folder_cmd(
         let mut synced = 0;
         let mut errors = Vec::new();
         for skill in &skills {
-            match crate::sync::sync_overwrite(skill, target_platform, sync_mode) {
+            match crate::sync::sync_skill(skill, target_platform, sync_mode) {
                 Ok(()) => synced += 1,
                 Err(e) => errors.push(format!("{}: {}", skill.name, e)),
             }
@@ -585,115 +630,93 @@ pub fn search_skills(
     results
 }
 
-#[tauri::command]
+#[derive(serde::Serialize)]
+pub struct PluginCatalog {
+    items: Vec<PluginSearchResult>,
+    failed: Vec<String>,
+}
+
+// A blank query builds the scoped catalog once. The webview filters that
+// snapshot while typing and drops it on refresh, edits and scope changes.
+#[tauri::command(async)]
 pub fn search_plugins(
     state: tauri::State<'_, SafeState>,
     query: String,
     workspace_dir: Option<String>,
-) -> Vec<PluginSearchResult> {
+) -> Result<PluginCatalog, CommandError> {
+    let mut failed = Vec::new();
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let mut s = state.lock().unwrap();
+    let workspace = resolve_workspace_dir(workspace_dir.as_deref())?;
+    let (mut platforms, enabled) = {
+        let s = state.lock().unwrap();
+        (
+            crate::platform::discover_platforms(&s.config),
+            s.config.general.enabled_platforms.clone(),
+        )
+    };
     let mut results = Vec::new();
-    let workspace = resolve_workspace_dir(workspace_dir.as_deref())
-        .ok()
-        .flatten();
-
-    // 1. Search Skills
-    if let Some(ref ws) = workspace {
-        let platform_ids: Vec<String> = s
-            .platforms
-            .iter()
-            .map(|platform| platform.id.clone())
-            .collect();
-        for platform_id in platform_ids {
-            let Ok(platform) = scoped_platform(&mut s, &platform_id, Some(ws.to_str().unwrap_or("")))
-            else {
+    for platform in &mut platforms {
+        if let Some(ws) = &workspace {
+            let Some(path) = crate::platform::workspace_skill_dir(&platform.id, ws) else {
                 continue;
             };
-            for skill in &platform.skills {
-                if skill.name.to_lowercase().contains(&q)
-                    || skill.description.to_lowercase().contains(&q)
-                {
-                    results.push(PluginSearchResult {
-                        platform_id: platform.id.clone(),
-                        platform_name: platform.display_name.clone(),
-                        kind: "skill".into(),
-                        name: skill.name.clone(),
-                        folder: if skill.folder.is_empty() { None } else { Some(skill.folder.clone()) },
-                        description: skill.description.clone(),
-                    });
-                }
-            }
+            platform.skill_dir = path;
         }
-    } else {
-        crate::platform::ensure_all_skills_loaded(&mut s.platforms);
-        for platform in &s.platforms {
-            for skill in &platform.skills {
-                if skill.name.to_lowercase().contains(&q)
-                    || skill.description.to_lowercase().contains(&q)
-                {
-                    results.push(PluginSearchResult {
-                        platform_id: platform.id.clone(),
-                        platform_name: platform.display_name.clone(),
-                        kind: "skill".into(),
-                        name: skill.name.clone(),
-                        folder: if skill.folder.is_empty() { None } else { Some(skill.folder.clone()) },
-                        description: skill.description.clone(),
-                    });
-                }
+        if let Err(e) = std::fs::read_dir(&platform.skill_dir) {
+            if e.kind() != std::io::ErrorKind::NotFound || platform.skill_dir.is_symlink() {
+                failed.push(platform.display_name.clone());
             }
-        }
-    }
-
-    // 2. Search MCP Servers
-    let enabled_platforms = s.config.general.enabled_platforms.clone();
-    let mcp_defs = crate::mcp::builtin_mcp_platforms();
-    for global_def in mcp_defs {
-        if let Some(ref enabled) = enabled_platforms {
-            if !enabled.contains(&global_def.id) {
-                continue;
-            }
-        } else if workspace.is_none() && !global_def.presence_path.exists() {
             continue;
         }
-
-        let def = workspace
-            .as_deref()
-            .and_then(|root| crate::mcp::find_workspace_mcp_platform(&global_def.id, root))
-            .unwrap_or(global_def);
-
-        let servers = if let Some(root) = workspace.as_deref() {
-            crate::mcp::read_workspace_mcp_servers(&def.id, root).unwrap_or_default()
-        } else {
-            crate::mcp::read_mcp_servers(&def.id).unwrap_or_default()
-        };
-
-        for server in servers {
-            let config_str = serde_json::to_string(&server.config).unwrap_or_default().to_lowercase();
-            if server.name.to_lowercase().contains(&q) || config_str.contains(&q) {
-                let desc = server
-                    .config
-                    .get("command")
-                    .or_else(|| server.config.get("url"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+        crate::platform::load_platform_skills(platform);
+        for skill in &platform.skills {
+            if [&skill.name, &skill.description, &skill.folder]
+                .iter()
+                .any(|v| v.to_lowercase().contains(&q))
+            {
                 results.push(PluginSearchResult {
-                    platform_id: def.id.clone(),
-                    platform_name: def.display_name.clone(),
-                    kind: "mcp".into(),
-                    name: server.name.clone(),
-                    folder: None,
-                    description: desc,
+                    platform_id: platform.id.clone(),
+                    platform_name: platform.display_name.clone(),
+                    kind: "skill".into(),
+                    name: skill.name.clone(),
+                    folder: Some(skill.folder.clone()),
+                    description: skill.description.clone(),
                 });
             }
         }
     }
-
-    results
+    for def in crate::mcp::builtin_mcp_platforms() {
+        if enabled.as_ref().is_some_and(|ids| !ids.contains(&def.id))
+            || (workspace.is_none() && !def.presence_path.exists())
+        {
+            continue;
+        }
+        let servers = match &workspace {
+            Some(root) => crate::mcp::read_workspace_mcp_servers(&def.id, root),
+            None => crate::mcp::read_mcp_servers(&def.id),
+        };
+        let Ok(servers) = servers else {
+            failed.push(def.display_name.clone());
+            continue;
+        };
+        for server in servers {
+            let summary = server_summary(&server.config);
+            if server.name.to_lowercase().contains(&q) || summary.to_lowercase().contains(&q) {
+                results.push(PluginSearchResult {
+                    platform_id: def.id.clone(),
+                    platform_name: def.display_name.clone(),
+                    kind: "mcp".into(),
+                    name: server.name,
+                    folder: None,
+                    description: summary,
+                });
+            }
+        }
+    }
+    Ok(PluginCatalog {
+        items: results,
+        failed,
+    })
 }
 
 #[tauri::command]
@@ -701,6 +724,7 @@ pub fn delete_skill_cmd(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     skill_name: String,
+    entry: Option<String>,
     folder: String,
 ) -> Result<String, CommandError> {
     let skill_path = {
@@ -711,7 +735,7 @@ pub fn delete_skill_cmd(
             .find(|p| p.id == platform_id)
             .ok_or_else(|| CommandError::NotFound("Platform not found".into()))?;
         crate::platform::load_platform_skills(platform);
-        let skill = find_skill(platform, &skill_name, &folder)
+        let skill = find_skill(platform, &skill_name, &folder, entry.as_deref())
             .ok_or_else(|| CommandError::NotFound(format!("Skill {} not found", skill_name)))?;
         skill.path.clone()
     };
@@ -729,15 +753,25 @@ pub fn read_skill_file(
     state: tauri::State<'_, SafeState>,
     platform_id: String,
     skill_name: String,
+    entry: Option<String>,
     folder: String,
     file_path: String,
     workspace_dir: Option<String>,
 ) -> Result<String, CommandError> {
     let mut s = state.lock().unwrap();
     let platform = scoped_platform(&mut s, &platform_id, workspace_dir.as_deref())?;
-    let skill = find_skill(&platform, &skill_name, &folder)
+    let skill = find_skill(&platform, &skill_name, &folder, entry.as_deref())
         .ok_or_else(|| CommandError::NotFound(format!("Skill {} not found", skill_name)))?;
-    let full_path = skill.path.join(&file_path);
+    let full_path = if skill.path.is_file()
+        && skill
+            .files
+            .iter()
+            .any(|p| p == std::path::Path::new(&file_path))
+    {
+        skill.skill_file.clone()
+    } else {
+        skill.path.join(&file_path)
+    };
     if !full_path.exists() {
         return Err(CommandError::NotFound(format!(
             "File {} not found",
@@ -759,20 +793,15 @@ pub fn list_session_platforms(
     state: tauri::State<'_, SafeState>,
     path_filter: Option<String>,
 ) -> Result<Vec<session::SessionPlatform>, CommandError> {
-    let s = state.lock().unwrap();
-    let platforms = session::list_session_platforms(path_filter.as_deref()).map_err(CommandError::SyncError)?;
-    if let Some(ref enabled) = s.config.general.enabled_platforms {
-        Ok(platforms
-            .into_iter()
-            .filter(|p| {
-                enabled.contains(&p.id)
-                    || (p.id == "grok" && enabled.iter().any(|e| e == "grok" || e == "grok-build"))
-                    || (p.id == "kimi" && enabled.iter().any(|e| e == "kimi" || e == "kimi-code"))
-            })
-            .collect())
-    } else {
-        Ok(platforms)
-    }
+    let enabled = state
+        .lock()
+        .unwrap()
+        .config
+        .general
+        .enabled_platforms
+        .clone();
+    session::list_session_platforms(path_filter.as_deref(), enabled.as_deref())
+        .map_err(CommandError::SyncError)
 }
 
 #[tauri::command(async)]
@@ -823,12 +852,19 @@ pub fn get_session_messages(
         .map_err(CommandError::SyncError)
 }
 
+#[tauri::command]
+pub fn cancel_session_search() -> u64 {
+    session::search::cancel()
+}
+
 #[tauri::command(async)]
 pub fn search_session_messages(
     platform_id: String,
     query: String,
-) -> Result<Vec<session::SessionSearchResult>, CommandError> {
-    session::search_session_messages(&platform_id, &query).map_err(CommandError::SyncError)
+    options: session::search::Options,
+    generation: u64,
+) -> Result<session::search::Page, CommandError> {
+    session::search::run(&platform_id, &query, options, generation).map_err(CommandError::SyncError)
 }
 
 /// Message tally for one session — the detail footer's "N messages · AI · me".
@@ -844,10 +880,19 @@ pub fn get_session_message_stats(
 /// whose latest activity falls inside the trailing `days` window.
 #[tauri::command(async)]
 pub fn get_session_stats(
+    state: tauri::State<'_, SafeState>,
     days: u32,
     path_filter: Option<String>,
 ) -> Result<session::SessionStatsReport, CommandError> {
-    session::session_stats_report(days, path_filter.as_deref()).map_err(CommandError::SyncError)
+    let enabled = state
+        .lock()
+        .unwrap()
+        .config
+        .general
+        .enabled_platforms
+        .clone();
+    session::session_stats_report(enabled.as_deref(), days, path_filter.as_deref())
+        .map_err(CommandError::SyncError)
 }
 
 #[tauri::command(async)]
@@ -904,11 +949,9 @@ impl From<&crate::trash::TrashItem> for TrashItemView {
 }
 
 #[tauri::command]
-pub fn list_trash_cmd() -> Vec<TrashItemView> {
-    crate::trash::list_trash()
-        .iter()
-        .map(TrashItemView::from)
-        .collect()
+pub fn list_trash_cmd() -> Result<Vec<TrashItemView>, CommandError> {
+    let items = crate::trash::list_trash().map_err(CommandError::SyncError)?;
+    Ok(items.iter().map(TrashItemView::from).collect())
 }
 
 #[tauri::command]
@@ -916,8 +959,10 @@ pub fn restore_trash_item_cmd(
     state: tauri::State<'_, SafeState>,
     id: String,
     overwrite: Option<bool>,
+    new_name: Option<String>,
 ) -> Result<String, CommandError> {
-    crate::trash::restore_item(&id, overwrite.unwrap_or(false)).map_err(CommandError::SyncError)?;
+    crate::trash::restore_as(&id, overwrite.unwrap_or(false), new_name.as_deref())
+        .map_err(CommandError::SyncError)?;
     let mut s = state.lock().unwrap();
     for p in s.platforms.iter_mut() {
         crate::platform::invalidate_platform_skills(p);
@@ -958,25 +1003,71 @@ pub struct McpServerView {
 pub struct McpServerDetail {
     pub name: String,
     pub config_text: String,
+    pub preview: String,
     pub format: String,
 }
 
+fn mcp_preview(config: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    fn mask(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(mask),
+            Value::Object(fields) => fields.values_mut().for_each(mask),
+            _ => *value = Value::String("••••".into()),
+        }
+    }
+    let mut preview = config.clone();
+    if let Some(fields) = preview.as_object_mut() {
+        for (key, value) in fields {
+            match key.as_str() {
+                "enabled" | "disabled" if value.is_boolean() => (),
+                "url" if value.is_string() => *value = Value::String(server_summary(config)),
+                "command" if value.is_string() => {
+                    *value = Value::String(command_name(config).to_string())
+                }
+                _ => mask(value),
+            }
+        }
+    } else {
+        mask(&mut preview);
+    }
+    preview
+}
+
+fn command_name(config: &serde_json::Value) -> &str {
+    let cmd = config
+        .get("command")
+        .and_then(|v| v.as_str().or_else(|| v.get(0)?.as_str()))
+        .unwrap_or("");
+    let executable = cmd.split_whitespace().next().unwrap_or("");
+    if executable.contains(['=', ':', '?']) && !executable.contains('\\') {
+        return "";
+    }
+    executable.rsplit(['/', '\\']).next().unwrap_or("")
+}
+
 fn server_summary(config: &serde_json::Value) -> String {
-    let command = config.get("command").and_then(|v| v.as_str()).unwrap_or("");
-    let args = config
+    // Never index credentials, headers, URL query strings, or arbitrary arguments.
+    if let Some(url) = config
+        .get("url")
+        .and_then(|v| v.as_str())
+        .and_then(|s| reqwest::Url::parse(s).ok())
+    {
+        if let Some(host) = url.host_str() {
+            return format!("{}://{}", url.scheme(), host);
+        }
+    }
+    let command = command_name(config);
+    let package = config
         .get("args")
         .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
-    if args.is_empty() {
-        command.to_string()
-    } else {
-        format!("{} {}", command, args)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .find(|s| s.starts_with('@') && s.contains('/') && !s.contains(['=', ':', '?']));
+    match package {
+        Some(name) => format!("{command} {name}"),
+        None => command.to_owned(),
     }
 }
 
@@ -984,15 +1075,19 @@ fn server_summary(config: &serde_json::Value) -> String {
 pub fn list_mcp_platforms(
     state: tauri::State<'_, SafeState>,
     workspace_dir: Option<String>,
-) -> Vec<McpPlatformView> {
-    let s = state.lock().unwrap();
-    let workspace = resolve_workspace_dir(workspace_dir.as_deref())
-        .ok()
-        .flatten();
-    crate::mcp::builtin_mcp_platforms()
+) -> Result<Vec<McpPlatformView>, CommandError> {
+    let workspace = resolve_workspace_dir(workspace_dir.as_deref())?;
+    let enabled_platforms = state
+        .lock()
+        .unwrap()
+        .config
+        .general
+        .enabled_platforms
+        .clone();
+    Ok(crate::mcp::builtin_mcp_platforms()
         .into_iter()
         .filter(|def| {
-            if let Some(ref enabled) = s.config.general.enabled_platforms {
+            if let Some(ref enabled) = enabled_platforms {
                 if !enabled.contains(&def.id) {
                     return false;
                 }
@@ -1021,7 +1116,7 @@ pub fn list_mcp_platforms(
                 server_count: servers.len(),
             }
         })
-        .collect()
+        .collect())
 }
 
 #[tauri::command]
@@ -1066,6 +1161,12 @@ pub fn get_mcp_server(
     let config_text =
         crate::mcp::config_to_display(&server.config, def.format, &def.mcp_key, &server.name);
     Ok(McpServerDetail {
+        preview: crate::mcp::config_to_display(
+            &mcp_preview(&server.config),
+            def.format,
+            &def.mcp_key,
+            &server.name,
+        ),
         name: server.name,
         config_text,
         format: match def.format {
@@ -1090,12 +1191,13 @@ pub fn save_mcp_server_cmd(
 }
 
 #[tauri::command]
-pub fn delete_mcp_server_cmd(platform_id: String, name: String) -> Result<String, CommandError> {
-    // Save config to trash before deleting
-    if let Ok(server) = crate::mcp::read_mcp_server(&platform_id, &name) {
-        let _ = crate::trash::move_mcp_to_trash(&platform_id, &name, server.config);
-    }
-    crate::mcp::delete_mcp_server(&platform_id, &name).map_err(|e| CommandError::SyncError(e))?;
+pub fn delete_mcp_server_cmd(
+    platform_id: String,
+    name: String,
+    expected: Option<String>,
+) -> Result<String, CommandError> {
+    crate::mcp::delete_mcp_server(&platform_id, &name, expected.as_deref())
+        .map_err(|e| CommandError::SyncError(e))?;
     Ok("ok".to_string())
 }
 
@@ -1104,8 +1206,9 @@ pub fn import_mcp_server_cmd(
     platform_id: String,
     name: String,
     config_text: String,
+    expected: Option<String>,
 ) -> Result<String, CommandError> {
-    crate::mcp::import_mcp_server(&platform_id, &name, &config_text)
+    crate::mcp::import_mcp_server(&platform_id, &name, &config_text, expected.as_deref())
         .map_err(|e| CommandError::SyncError(e))?;
     Ok("ok".to_string())
 }
@@ -2219,6 +2322,49 @@ pub fn apply_dsh_hook_change(
 }
 
 #[tauri::command]
+pub fn get_pi_session_monitor_snapshot(
+    monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
+) -> MonitorSnapshot {
+    monitor.snapshot(AgentKind::Pi)
+}
+
+#[tauri::command]
+pub fn delete_pi_session_monitor_session(
+    monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
+    session_id: String,
+) -> Result<(), CommandError> {
+    monitor
+        .remove_session(AgentKind::Pi, &session_id)
+        .map_err(CommandError::General)
+}
+
+#[tauri::command]
+pub fn get_pi_hook_status() -> Result<crate::session_monitor::HookStatus, CommandError> {
+    crate::session_monitor::get_hook_status(AgentKind::Pi).map_err(CommandError::General)
+}
+
+#[tauri::command]
+pub fn preview_pi_hook_change(
+    action: String,
+) -> Result<crate::session_monitor::HookChangePreview, CommandError> {
+    crate::session_monitor::preview_hook_change(AgentKind::Pi, parse_hook_action(&action)?)
+        .map_err(CommandError::General)
+}
+
+#[tauri::command]
+pub fn apply_pi_hook_change(
+    action: String,
+    expected_before_hash: String,
+) -> Result<crate::session_monitor::HookStatus, CommandError> {
+    crate::session_monitor::apply_hook_change(
+        AgentKind::Pi,
+        parse_hook_action(&action)?,
+        &expected_before_hash,
+    )
+    .map_err(CommandError::General)
+}
+
+#[tauri::command]
 pub fn get_omp_session_monitor_snapshot(
     monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
 ) -> MonitorSnapshot {
@@ -2393,3 +2539,48 @@ pub fn take_pending_locate_session(
     state.lock().ok().and_then(|mut s| s.pending_locate_session.take())
 }
 
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_display_names_require_physical_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut platform = Platform {
+            id: "demo".into(),
+            display_name: "test".into(),
+            description: String::new(),
+            skill_dir: tmp.path().to_owned(),
+            installed: true,
+            skills_loaded: false,
+            skills: vec![],
+        };
+        for name in ["a", "b"] {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "---\nname: duplicate\n---\n").unwrap();
+        }
+        crate::platform::invalidate_platform_skills(&mut platform);
+        crate::platform::load_platform_skills(&mut platform);
+        assert!(find_skill(&platform, "duplicate", "", None).is_none());
+        assert_eq!(
+            find_skill(&platform, "duplicate", "", Some("b"))
+                .unwrap()
+                .path,
+            tmp.path().join("b")
+        );
+    }
+
+    #[test]
+    fn mcp_previews_do_not_leak_values() {
+        let remote = serde_json::json!({"url":"https://user:secret@example.com/path?key=secret","headers":{"X":"secret"},"enabled":false});
+        let local = serde_json::json!({"command":"/bin/npx --key secret","args":["@scope/package","secret"],"env":{"TOKEN":"secret"}});
+        assert_eq!(server_summary(&remote), "https://example.com");
+        assert_eq!(server_summary(&local), "npx @scope/package");
+        assert_eq!(mcp_preview(&remote)["enabled"], false);
+        for config in [remote, local] {
+            assert!(!mcp_preview(&config).to_string().contains("secret"));
+        }
+    }
+}

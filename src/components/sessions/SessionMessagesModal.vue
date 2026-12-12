@@ -19,6 +19,9 @@ const props = defineProps<{
   model?: string | null
   tokens?: number | null
   startedAt?: number | string | null
+  knownStats?: SessionMessageStats
+  targetOrdinal?: number
+  targetField?: string
   targetTimestamp?: number | string | null
   targetContent?: string | null
   searchQuery?: string | null
@@ -59,6 +62,9 @@ watch(
       :model="model"
       :tokens="tokens"
       :started-at="startedAt"
+      :known-stats="knownStats"
+      :target-ordinal="targetOrdinal"
+      :target-field="targetField"
       :target-timestamp="targetTimestamp"
       :target-content="targetContent"
       :search-query="searchQuery"

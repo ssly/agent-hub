@@ -1,6 +1,6 @@
 import { ref, type Ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { collapseUsageTray, expandUsageTray } from '@/lib/api'
+import { collapseUsageTray, expandUsageTray, isTauri } from '@/lib/api'
 
 /**
  * Edge-dock ("吸附") state for the usage tray window, macOS-Dock style:
@@ -30,7 +30,6 @@ export function useTrayDock(options: TrayDockOptions = {}) {
   /** True during a dock/undock size tween: the current content fades out and
    *  the new state only renders when the tween lands (dock-changed event). */
   const dockAnimating = ref(false)
-  const isWeb = import.meta.env.MODE === 'web'
   let unlisten: UnlistenFn | null = null
   let unlistenAnimating: UnlistenFn | null = null
 
@@ -52,7 +51,7 @@ export function useTrayDock(options: TrayDockOptions = {}) {
   }
 
   async function init() {
-    if (isWeb) return
+    if (!isTauri) return
     try {
       unlisten = await listen<{ edge: DockEdge | null; expanded: boolean }>(
         'usage-tray-dock-changed',

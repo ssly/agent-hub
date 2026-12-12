@@ -95,6 +95,7 @@ fn managed_events(agent: AgentKind) -> &'static [&'static str] {
         AgentKind::Kiro => &[USER_PROMPT_SUBMIT, STOP],
         // DSH has no command-hook file; install is a Cordis plugin (dsh_plugin.rs).
         AgentKind::Dsh => &[],
+        AgentKind::Pi => &[],
         // omp has no hooks.json; install is an auto-discovered extension
         // (omp_plugin.rs).
         AgentKind::Omp => &[],
@@ -138,6 +139,7 @@ fn hook_arg(agent: AgentKind) -> Result<&'static str, String> {
         AgentKind::Antigravity => Ok(ANTIGRAVITY_HOOK_ARG),
         AgentKind::Kiro => Ok(KIRO_HOOK_ARG),
         AgentKind::Dsh => Err("DeepSeek Harness uses a Cordis plugin, not a command hook".into()),
+        AgentKind::Pi => Err("Pi uses an extension, not a command hook".into()),
         AgentKind::Omp => Err("Oh My Pi uses an extension, not a command hook".into()),
         AgentKind::Opencode => Err("OpenCode uses an extension plugin, not a command hook".into()),
     }
@@ -171,6 +173,7 @@ fn config_path(agent: AgentKind) -> Result<PathBuf, String> {
             .join("web")
             .join("cordis.patch.yml")),
         // Display path only: the extension lives in a directory, not a file.
+        AgentKind::Pi => Ok(home.join(".pi/agent/extensions/agent-hub-pi-monitor.ts")),
         AgentKind::Omp => Ok(home
             .join(".omp")
             .join("agent")
@@ -188,8 +191,8 @@ fn config_label(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Codex => "Codex Hook 配置文件",
         AgentKind::Claude => "Claude Code 配置文件",
-        AgentKind::Cursor => "Cursor Hook 配置文件",
-        AgentKind::Grok => "Grok Hook 文件",
+        AgentKind::Cursor => "Grok Build IDE Hook 配置文件",
+        AgentKind::Grok => "Grok Build TUI Hook 文件",
         AgentKind::Kimi => "Kimi Code 配置文件",
         AgentKind::Qwen => "Qwen Code 配置文件",
         AgentKind::ZCode => "ZCode 配置文件",
@@ -197,6 +200,7 @@ fn config_label(agent: AgentKind) -> &'static str {
         AgentKind::Antigravity => "Antigravity Hook 配置文件",
         AgentKind::Kiro => "Kiro Hook 文件",
         AgentKind::Dsh => "DeepSeek Harness 插件配置",
+        AgentKind::Pi => "Pi 监听扩展",
         AgentKind::Omp => "Oh My Pi 插件目录",
         AgentKind::Opencode => "OpenCode 插件目录",
     }
@@ -206,8 +210,8 @@ fn agent_label(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Codex => "Codex",
         AgentKind::Claude => "Claude Code",
-        AgentKind::Cursor => "Cursor",
-        AgentKind::Grok => "Grok Build",
+        AgentKind::Cursor => "Grok Build IDE",
+        AgentKind::Grok => "Grok Build TUI",
         AgentKind::Kimi => "Kimi Code",
         AgentKind::Qwen => "Qwen Code",
         AgentKind::ZCode => "ZCode",
@@ -215,6 +219,7 @@ fn agent_label(agent: AgentKind) -> &'static str {
         AgentKind::Antigravity => "Antigravity",
         AgentKind::Kiro => "Kiro",
         AgentKind::Dsh => "DeepSeek Harness",
+        AgentKind::Pi => "Pi",
         AgentKind::Omp => "Oh My Pi",
         AgentKind::Opencode => "OpenCode",
     }
@@ -238,6 +243,7 @@ pub fn agent_presence_path(agent: AgentKind) -> Option<PathBuf> {
         AgentKind::Workbuddy => home.join(".workbuddy"),
         AgentKind::Kiro => home.join(".kiro"),
         AgentKind::Dsh => crate::session::dsh::dsh_home().unwrap_or_else(|| home.join(".dsh")),
+        AgentKind::Pi => home.join(".pi"),
         AgentKind::Omp => home.join(".omp"),
         AgentKind::Opencode => home.join(".config").join("opencode"),
     })
@@ -255,6 +261,9 @@ pub fn agent_available(agent: AgentKind) -> bool {
 pub fn get_hook_status(agent: AgentKind) -> Result<HookStatus, String> {
     if agent == AgentKind::Dsh {
         return super::dsh_plugin::dsh_hook_status();
+    }
+    if agent == AgentKind::Pi {
+        return pi_hook_status();
     }
     if agent == AgentKind::Omp {
         return super::omp_plugin::omp_hook_status();
@@ -343,6 +352,9 @@ pub fn preview_hook_change(
     if agent == AgentKind::Dsh {
         return super::dsh_plugin::dsh_preview(action);
     }
+    if agent == AgentKind::Pi {
+        return pi_preview(action);
+    }
     if agent == AgentKind::Omp {
         return super::omp_plugin::omp_preview(action);
     }
@@ -385,6 +397,9 @@ pub fn apply_hook_change(
 ) -> Result<HookStatus, String> {
     if agent == AgentKind::Dsh {
         return super::dsh_plugin::dsh_apply(action, expected_before_hash);
+    }
+    if agent == AgentKind::Pi {
+        return pi_apply(action, expected_before_hash);
     }
     if agent == AgentKind::Omp {
         return super::omp_plugin::omp_apply(action, expected_before_hash);
@@ -878,6 +893,71 @@ fn read_existing(path: &Path) -> Result<String, String> {
     }
 }
 
+const PI_EXTENSION: &str = include_str!("../../resources/pi-monitor.ts");
+const PI_COMMAND: &str = "agent-hub-pi-monitor";
+
+fn pi_hook_status() -> Result<HookStatus, String> {
+    let path = config_path(AgentKind::Pi)?;
+    let current = read_existing(&path)?;
+    let installed = current == PI_EXTENSION;
+    Ok(HookStatus {
+        installed,
+        config_path: path.display().to_string(),
+        command: PI_COMMAND.into(),
+        managed_handler_count: usize::from(current.starts_with("// Agent Hub Pi monitor")),
+        issue: (!installed && !current.is_empty()).then(|| "Pi 监听扩展与当前版本不一致。".into()),
+    })
+}
+
+fn pi_preview(action: HookAction) -> Result<HookChangePreview, String> {
+    let path = config_path(AgentKind::Pi)?;
+    let before = read_existing(&path)?;
+    let after = if action == HookAction::Install {
+        PI_EXTENSION
+    } else {
+        ""
+    };
+    Ok(build_preview(action, &path, PI_COMMAND, &before, after))
+}
+
+fn pi_apply(action: HookAction, expected: &str) -> Result<HookStatus, String> {
+    update_pi_extension(&config_path(AgentKind::Pi)?, action, expected)?;
+    pi_hook_status()
+}
+
+fn update_pi_extension(path: &Path, action: HookAction, expected: &str) -> Result<(), String> {
+    let before = read_existing(path)?;
+    if content_hash(&before) != expected {
+        return Err("Pi 监听扩展已发生变化，请重新预览。".into());
+    }
+    if path.is_symlink() || (path.exists() && !before.starts_with("// Agent Hub Pi monitor\n")) {
+        return Err(format!("无法修改非 Agent Hub 文件 {}", path.display()));
+    }
+    match action {
+        HookAction::Install => {
+            fs::create_dir_all(path.parent().ok_or("Missing extension directory")?)
+                .map_err(|e| e.to_string())?;
+            atomic_write(AgentKind::Pi, path, PI_EXTENSION.as_bytes(), expected)
+        }
+        HookAction::Uninstall if path.exists() => fs::remove_file(path).map_err(|e| e.to_string()),
+        HookAction::Uninstall => Ok(()),
+    }
+}
+
+#[test]
+fn pi_extension_preserves_foreign_files_and_checks_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("extensions/agent-hub-pi-monitor.ts");
+    update_pi_extension(&path, HookAction::Install, &content_hash("")).unwrap();
+    assert_eq!(read_existing(&path).unwrap(), PI_EXTENSION);
+    assert!(update_pi_extension(&path, HookAction::Uninstall, &content_hash("")).is_err());
+    update_pi_extension(&path, HookAction::Uninstall, &content_hash(PI_EXTENSION)).unwrap();
+    assert!(!path.exists());
+    fs::write(&path, "other").unwrap();
+    assert!(update_pi_extension(&path, HookAction::Install, &content_hash("other")).is_err());
+    assert_eq!(read_existing(&path).unwrap(), "other");
+}
+
 // --- Cursor (direct JSON hook entries) ------------------------------------
 // Cursor's current user-level format is ~/.cursor/hooks.json. Unlike the
 // nested Codex / Claude groups, each lifecycle event contains command objects
@@ -907,7 +987,7 @@ fn cursor_hook_status() -> Result<HookStatus, String> {
             .all(|event| managed.iter().filter(|(name, _)| name == event).count() == 1)
         && managed.iter().all(|(_, cmd)| cmd == &command);
     let issue = if !installed && !managed.is_empty() {
-        Some("Cursor Hook 为旧版本，请点击「重置 Hook」。".to_string())
+        Some("Grok Build IDE Hook 为旧版本，请点击「重置 Hook」。".to_string())
     } else {
         cursor_cli_version_issue()
     };
@@ -939,14 +1019,14 @@ fn cursor_render_after(
     if action == HookAction::Install {
         let root_object = root
             .as_object_mut()
-            .ok_or_else(|| "Cursor Hook config root is not an object".to_string())?;
+            .ok_or_else(|| "Grok Build IDE Hook config root is not an object".to_string())?;
         root_object.entry("version".to_string()).or_insert(json!(1));
         for event in managed_events(AgentKind::Cursor) {
             append_cursor_managed_handler(&mut root, event, command)?;
         }
     }
     let mut rendered = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("unable to serialize Cursor Hook 配置文件: {error}"))?;
+        .map_err(|error| format!("unable to serialize Grok Build IDE Hook 配置文件: {error}"))?;
     rendered.push('\n');
     Ok(rendered)
 }
@@ -958,7 +1038,7 @@ fn append_cursor_managed_handler(
 ) -> Result<(), String> {
     let hooks = root
         .as_object_mut()
-        .ok_or_else(|| "Cursor Hook config root is not an object".to_string())?
+        .ok_or_else(|| "Grok Build IDE Hook config root is not an object".to_string())?
         .entry("hooks".to_string())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
@@ -974,7 +1054,7 @@ fn append_cursor_managed_handler(
 
 fn remove_cursor_managed_handlers(root: &mut Value) -> Result<(), String> {
     let Some(root_object) = root.as_object_mut() else {
-        return Err("Cursor Hook config root is not an object".to_string());
+        return Err("Grok Build IDE Hook config root is not an object".to_string());
     };
     let Some(hooks_value) = root_object.get_mut("hooks") else {
         return Ok(());
@@ -1046,7 +1126,7 @@ fn cursor_cli_version_issue() -> Option<String> {
         };
         if date < (2026, 1, 16) {
             return Some(format!(
-                "检测到 Cursor CLI {version}，该版本早于生命周期 Hook 支持；Cursor IDE 新版仍可监听，CLI 请升级到 2026-01-16 或更高版本。"
+                "检测到旧版 Cursor CLI {version}，该版本早于生命周期 Hook 支持；Grok Build IDE仍可监听，CLI 请升级到 2026-01-16 或更高版本。"
             ));
         }
         return None;
@@ -2485,7 +2565,7 @@ trusted_hash = "sha256:jkl"
     fn agent_presence_path_covers_every_agent() {
         // The mapping must stay exhaustive (compiler-enforced) and aligned
         // with platform/registry.rs presence_path values.
-        let expected: [(AgentKind, &str); 13] = [
+        let expected: [(AgentKind, &str); 14] = [
             (AgentKind::Codex, ".codex"),
             (AgentKind::Claude, ".claude"),
             (AgentKind::Cursor, ".cursor"),
@@ -2497,6 +2577,7 @@ trusted_hash = "sha256:jkl"
             (AgentKind::Workbuddy, ".workbuddy"),
             (AgentKind::Kiro, ".kiro"),
             (AgentKind::Dsh, ".dsh"),
+            (AgentKind::Pi, ".pi"),
             (AgentKind::Omp, ".omp"),
             (AgentKind::Opencode, ".config/opencode"),
         ];

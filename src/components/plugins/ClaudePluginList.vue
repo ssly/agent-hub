@@ -63,7 +63,7 @@ async function handleToggle(plugin: ClaudeCodePlugin) {
     <div v-else class="ah-cc-plugin-list">
       <article
         v-for="plugin in displayedPlugins"
-        :key="plugin.id"
+        :key="plugin.scope + plugin.id"
         :class="['ah-cc-plugin', plugin.enabled ? 'is-enabled' : 'is-disabled']"
       >
         <span class="ah-cc-plugin__status" aria-hidden="true"></span>

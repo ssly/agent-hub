@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Folder, Copy, ExternalLink, CircleHelp, Search } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
@@ -43,9 +43,10 @@ const EXTERNAL_SKILL_REFS: Record<string, ExternalSkillRef[]> = {
     { id: 'codex', name: 'Codex' },
     { id: 'claude-code', name: 'Claude Code' },
   ],
+  pi: [{ id: 'codex', name: 'Codex' }],
   omp: [
     { id: 'claude-code', name: 'Claude Code' },
-    { id: 'cursor', name: 'Cursor' },
+    { id: 'cursor', name: 'Grok Build IDE' },
   ],
   cursor: [
     { id: 'codex', name: 'Codex' },
@@ -54,6 +55,8 @@ const EXTERNAL_SKILL_REFS: Record<string, ExternalSkillRef[]> = {
     { id: 'codex', name: 'Codex', projectOnly: true },
   ],
   'grok-build': [
+    { id: 'cursor', name: 'Grok Build IDE' },
+    { id: 'claude-code', name: 'Claude Code' },
     { id: 'codex', name: 'Codex' },
   ],
   'kimi-code': [
@@ -72,13 +75,14 @@ const EXTERNAL_SKILL_REFS: Record<string, ExternalSkillRef[]> = {
 
 // Agents that natively read from Codex's ~/.agents/skills
 const CODEX_CONSUMING_AGENTS: ExternalSkillRef[] = [
-  { id: 'cursor', name: 'Cursor' },
+  { id: 'cursor', name: 'Grok Build IDE' },
   { id: 'antigravity', name: 'Antigravity', projectOnly: true },
-  { id: 'grok-build', name: 'Grok Build' },
+  { id: 'grok-build', name: 'Grok Build TUI' },
   { id: 'kimi-code', name: 'Kimi Code' },
   { id: 'qwen', name: 'Qwen Code' },
   { id: 'zcode', name: 'ZCode' },
   { id: 'dsh', name: 'DeepSeek Harness' },
+  { id: 'pi', name: 'Pi' },
   { id: 'opencode', name: 'OpenCode' },
 ]
 
@@ -89,16 +93,16 @@ const currentExternalSkillRefs = computed(() => {
 })
 
 const showMcpSection = computed(() => Boolean(pluginsStore.selectedPlatform?.supports_mcp)
-  && (pluginsStore.isGlobalScope || serverCount.value > 0))
+  && (pluginsStore.isGlobalScope || serverCount.value > 0 || mcpStore.loadError))
 const showClaudeSection = computed(() => isClaudeCode.value
-  && (pluginsStore.isGlobalScope || claudePluginsStore.plugins.length > 0))
+  && (pluginsStore.isGlobalScope || claudePluginsStore.plugins.length > 0 || claudePluginsStore.error))
 // ZCode 插件市场只有用户级数据，项目目录范围不展示该区块。
 const showZCodeSection = computed(() => isZCode.value && pluginsStore.isGlobalScope)
 // Qwen Code 扩展同理：只有用户级（~/.qwen/extensions）。
 const showQwenSection = computed(() => isQwen.value && pluginsStore.isGlobalScope)
 
 const showSkillsSection = computed(() => Boolean(pluginsStore.selectedPlatform?.supports_skills)
-  && (pluginsStore.isGlobalScope || skillCount.value > 0))
+  && (pluginsStore.isGlobalScope || skillCount.value > 0 || skillsStore.loadError))
 
 const platformTitle = computed(() => pluginsStore.selectedPlatform?.display_name || '')
 
@@ -128,7 +132,7 @@ async function copyPath(path: string) {
 }
 
 function jumpToPlatform(id: string) {
-  pluginsStore.selectPlatform(id)
+  if (pluginsStore.platforms.some(p => p.id === id)) pluginsStore.selectPlatform(id)
 }
 
 function loadCollapsedPanes(): Set<string> {
@@ -154,11 +158,32 @@ function getPaneKey(section: string): string {
   return `${pluginsStore.selectedPlatformId || 'default'}:${section}`
 }
 
+const searchPanes = ref(new Map<string, boolean>())
+watch(() => pluginsStore.searchQuery, () => searchPanes.value.clear())
+
+const visibleCounts = computed(() => {
+  const counts = { skill: 0, native: 0, mcp: 0 }
+  for (const row of pluginsStore.searchResults) {
+    if (row.platform_id === pluginsStore.selectedPlatformId) counts[row.kind]++
+  }
+  return counts
+})
+
 function isPaneCollapsed(section: string): boolean {
+  if (pluginsStore.searchQuery) {
+    const manual = searchPanes.value.get(getPaneKey(section))
+    if (manual !== undefined) return manual
+    const kind = section === 'skills' ? 'skill' : section === 'mcp' ? 'mcp' : 'native'
+    if (visibleCounts.value[kind]) return false
+  }
   return collapsedPanes.value.has(getPaneKey(section))
 }
 
 function togglePane(section: string) {
+  if (pluginsStore.searchQuery) {
+    searchPanes.value.set(getPaneKey(section), !isPaneCollapsed(section))
+    return
+  }
   const key = getPaneKey(section)
   if (collapsedPanes.value.has(key)) {
     collapsedPanes.value.delete(key)
@@ -171,7 +196,11 @@ function togglePane(section: string) {
 
 <template>
   <div class="ah-plugin-view view-enter">
-    <div v-if="!pluginsStore.selectedPlatform" class="ah-plugin-empty">
+    <div v-if="pluginsStore.loadError" class="ah-plugin-empty" role="alert">
+      {{ pluginsStore.loadError }}
+      <button class="btn btn-secondary" @click="pluginsStore.refreshPlatforms()">{{ t('action.refresh') }}</button>
+    </div>
+    <div v-else-if="!pluginsStore.selectedPlatform" class="ah-plugin-empty">
       <p>{{ t('plugin.no_agents') }}</p>
     </div>
 
@@ -187,7 +216,7 @@ function togglePane(section: string) {
                 type="button"
                 class="ah-plugin-shared-agent-badge"
                 v-tooltip="agent.projectOnly ? t('plugin.shared_skills_project_only_tooltip') : t('plugin.shared_skills_banner_desc')"
-                @click="pluginsStore.selectPlatform(agent.id)"
+                @click="jumpToPlatform(agent.id)"
               >
                 <span>{{ agent.name }}</span>
                 <CircleHelp v-if="agent.projectOnly" :size="11" class="ah-plugin-shared-agent-hint" />
@@ -204,7 +233,9 @@ function togglePane(section: string) {
           <span class="text-xs font-medium truncate">
             {{ t('plugin.search_active_banner', { query: pluginsStore.searchQuery }) }}
           </span>
-          <span class="ah-plugin-search-banner__tag shrink-0">
+          <span v-if="pluginsStore.searchError" role="alert">{{ pluginsStore.searchError }}</span>
+          <span v-else-if="pluginsStore.isSearching">…</span>
+          <span v-else class="ah-plugin-search-banner__tag shrink-0">
             {{ currentPlatformMatches > 0
                 ? t('plugin.search_matches_count', { count: currentPlatformMatches })
                 : (totalMatchesAcrossAll > 0
@@ -222,6 +253,10 @@ function togglePane(section: string) {
         </button>
       </div>
 
+      <div v-if="pluginsStore.searchQuery && pluginsStore.searchFailed.length" class="text-xs" role="alert">
+        {{ t('plugin.search_partial', { names: pluginsStore.searchFailed.join(', ') }) }}
+        <button class="btn btn-secondary btn-sm" @click="pluginsStore.invalidateSearch()">{{ t('action.refresh') }}</button>
+      </div>
       <div class="ah-plugin-grid">
         <!-- MCP Section -->
         <section
@@ -249,7 +284,7 @@ function togglePane(section: string) {
               </button>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <span class="ah-plugin-count">{{ serverCount }}</span>
+              <span class="ah-plugin-count">{{ pluginsStore.searchQuery ? visibleCounts.mcp : serverCount }}</span>
               <button
                 v-if="pluginsStore.selectedPlatform.supports_mcp && pluginsStore.isGlobalScope"
                 class="btn btn-primary btn-sm"
@@ -296,7 +331,10 @@ function togglePane(section: string) {
               <span
                 class="ah-plugin-count"
                 :title="t('plugin.claude_enabled_count', { enabled: claudePluginsStore.enabledCount, total: claudePluginsStore.plugins.length })"
-              >{{ claudePluginsStore.enabledCount }}/{{ claudePluginsStore.plugins.length }}</span>
+              >
+                <template v-if="pluginsStore.searchQuery">{{ visibleCounts.native }}</template>
+                <template v-else>{{ claudePluginsStore.enabledCount }}/{{ claudePluginsStore.plugins.length }}</template>
+              </span>
               <button
                 type="button"
                 class="ah-plugin-pane__toggle"
@@ -344,7 +382,10 @@ function togglePane(section: string) {
               <span
                 class="ah-plugin-count"
                 :title="t('plugin.zcode_installed_count', { installed: zcodePluginsStore.installedCount, total: zcodePluginsStore.plugins.length })"
-              >{{ zcodePluginsStore.installedCount }}/{{ zcodePluginsStore.plugins.length }}</span>
+              >
+                <template v-if="pluginsStore.searchQuery">{{ visibleCounts.native }}</template>
+                <template v-else>{{ zcodePluginsStore.installedCount }}/{{ zcodePluginsStore.plugins.length }}</template>
+              </span>
               <button
                 type="button"
                 class="ah-plugin-pane__toggle"
@@ -389,7 +430,7 @@ function togglePane(section: string) {
               </span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <span class="ah-plugin-count">{{ qwenPluginsStore.plugins.length }}</span>
+              <span class="ah-plugin-count">{{ pluginsStore.searchQuery ? visibleCounts.native : qwenPluginsStore.plugins.length }}</span>
               <button
                 type="button"
                 class="ah-plugin-pane__toggle"
@@ -450,7 +491,7 @@ function togglePane(section: string) {
               </button>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <span class="ah-plugin-count">{{ skillCount }}</span>
+              <span class="ah-plugin-count">{{ pluginsStore.searchQuery ? visibleCounts.skill : skillCount }}</span>
               <button
                 type="button"
                 class="ah-plugin-pane__toggle"

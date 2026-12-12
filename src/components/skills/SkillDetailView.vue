@@ -13,6 +13,7 @@ const detail = ref<any>(null)
 const activeFile = ref<string | null>(null)
 const fileContent = ref('')
 const loading = ref(true)
+const error = ref('')
 
 const isDropdownOpen = ref(false)
 let leaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -42,49 +43,62 @@ async function handleSelectFile(file: string) {
   await loadFile(file)
 }
 
+let generation = 0
 async function loadDetail() {
-  if (!store.selectedPlatformId || !store.selectedSkillName) return
-  loading.value = true
+  const request = ++generation
+  detail.value = null
+  error.value = ''
+  activeFile.value = null
+  fileContent.value = ''
+  loading.value = Boolean(store.selectedPlatformId && store.selectedSkillName)
+  if (!loading.value || !store.selectedPlatformId || !store.selectedSkillName) return
   try {
-    detail.value = await api.getSkillDetail(
+    const loaded = await api.getSkillDetail(
       store.selectedPlatformId,
       store.selectedSkillName,
       store.selectedFolder,
       store.workspaceDirectory,
+      store.selectedEntry,
     )
+    if (request !== generation) return
+    detail.value = loaded
     const defaultFile = detail.value.files.find((f: string) => /(^|\/)SKILL\.md$/i.test(f)) || detail.value.files[0] || null
     if (defaultFile) await loadFile(defaultFile)
-  } catch (e) {
-    detail.value = null
+  } catch (e: any) {
+    if (request === generation) error.value = e?.NotFound || e?.General || e?.message || String(e)
   } finally {
-    loading.value = false
+    if (request === generation) loading.value = false
   }
 }
 
 async function loadFile(path: string) {
+  const request = generation
   activeFile.value = path
   fileContent.value = ''
   if (!store.selectedPlatformId || !store.selectedSkillName) return
   try {
-    fileContent.value = await api.readSkillFile(
+    const text = await api.readSkillFile(
       store.selectedPlatformId,
       store.selectedSkillName,
       store.selectedFolder,
       path,
       store.workspaceDirectory,
+      store.selectedEntry,
     )
+    if (request === generation && activeFile.value === path) fileContent.value = text
   } catch (e) {
-    fileContent.value = `Error: ${e}`
+    if (request === generation && activeFile.value === path) fileContent.value = `Error: ${e}`
   }
 }
 
 onMounted(loadDetail)
 
 onBeforeUnmount(() => {
+  generation++
   if (leaveTimer) clearTimeout(leaveTimer)
 })
 
-watch(() => [store.selectedSkillName, store.selectedFolder], loadDetail)
+watch(() => [store.selectedSkillName, store.selectedFolder, store.selectedEntry, store.selectedPlatformId, store.workspaceDirectory], loadDetail)
 </script>
 
 <template>
@@ -205,7 +219,10 @@ watch(() => [store.selectedSkillName, store.selectedFolder], loadDetail)
         </section>
       </template>
 
-      <div v-else class="py-20 text-center" style="color: var(--danger)">Failed to load skill detail.</div>
+      <div v-else-if="error" role="alert" class="py-20 text-center" style="color: var(--danger)">
+        {{ error }}
+        <button class="btn btn-secondary" @click="loadDetail">{{ t('action.refresh') }}</button>
+      </div>
     </div>
   </div>
 </template>

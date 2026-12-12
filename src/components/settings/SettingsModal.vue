@@ -65,6 +65,7 @@ async function persistEnabledAgents(nextIds: string[]) {
     enabledIds.value = new Set(updated.filter(a => a.enabled).map(a => a.id))
     emit('change')
   } catch (error: any) {
+    enabledIds.value = new Set(supportedAgents.value.filter(a => a.enabled).map(a => a.id))
     showToast(t('settings.save_failed', { error: error?.message || String(error) }), 'error')
   } finally {
     saving.value = false

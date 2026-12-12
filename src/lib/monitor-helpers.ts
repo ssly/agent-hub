@@ -3,9 +3,9 @@ import type { AgentSessionState, MonitorAgent, SessionState } from '@/stores/ses
 
 export type TranslateFn = (key: string, params?: Record<string, unknown>) => string
 
-/** DSH, omp and opencode install observe-only plugins/extensions rather than command hooks. */
+/** DSH, Pi, omp and opencode install observe-only plugins/extensions rather than command hooks. */
 export function isPluginMonitorAgent(agent: MonitorAgent | string | null | undefined): boolean {
-  return agent === 'dsh' || agent === 'omp' || agent === 'opencode'
+  return agent === 'dsh' || agent === 'pi' || agent === 'omp' || agent === 'opencode'
 }
 
 export function formatRelativeMonitorTime(updatedAt: number, now: number, t: TranslateFn): string {

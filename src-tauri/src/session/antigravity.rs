@@ -216,8 +216,7 @@ pub fn get_antigravity_messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<SessionMessage>, String> {
-    let path = resolve_transcript_path(session_id)?;
-    read_messages_from_transcript(&path, offset, limit)
+    super::jsonl::page(offset, limit, |emit| visit_messages(session_id, emit))
 }
 
 pub fn last_antigravity_messages(
@@ -250,33 +249,6 @@ pub fn last_antigravity_messages(
         }
     }
     Ok((last_user, last_assistant))
-}
-
-pub fn search_antigravity_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let sessions = list_antigravity_sessions_all()?;
-    let mut results = Vec::new();
-    for session in sessions {
-        let Ok(path) = resolve_transcript_path(&session.id) else {
-            continue;
-        };
-        let Ok(messages) = read_messages_from_transcript(&path, 0, usize::MAX) else {
-            continue;
-        };
-        for msg in messages {
-            if msg.content.to_lowercase().contains(query_lower) {
-                results.push(crate::session::SessionSearchResult {
-                    session_id: session.id.clone(),
-                    session_title: session.title.clone(),
-                    project_path: session.project_path.clone(),
-                    platform_id: PLATFORM_ID.to_string(),
-                    message: msg,
-                });
-            }
-        }
-    }
-    Ok(results)
 }
 
 pub fn delete_antigravity_session(session_id: &str) -> Result<(), String> {
@@ -439,28 +411,16 @@ fn resolve_transcript_path(session_id: &str) -> Result<PathBuf, String> {
     ))
 }
 
-fn read_messages_from_transcript(
-    path: &Path,
-    offset: usize,
-    limit: usize,
-) -> Result<Vec<SessionMessage>, String> {
-    let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if let Some(message) = parse_transcript_line(&value) {
-            messages.push(message);
-        }
-    }
-    Ok(messages.into_iter().skip(offset).take(limit).collect())
+pub(super) fn visit_messages(
+    session_id: &str,
+    emit: &mut super::jsonl::Visitor<'_>,
+) -> Result<(), String> {
+    let path = resolve_transcript_path(session_id)?;
+    visit_file(&path, emit)
+}
+
+fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
+    super::jsonl::visit(path, parse_transcript_line, emit)
 }
 
 fn parse_transcript_line(value: &Value) -> Option<SessionMessage> {

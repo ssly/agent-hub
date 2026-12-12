@@ -23,25 +23,12 @@ export const usePluginsStore = defineStore('plugins', () => {
   const selectedPlatformId = ref<string | null>(initialPlatformId)
   const workspaceDirectory = ref(localStorage.getItem('ah-plugin-workspace-dir') || '')
   const isLoading = ref(false)
+  const loadError = ref('')
 
   const isGlobalScope = computed(() => !workspaceDirectory.value)
 
   function workspaceSkillPath(platformId: string) {
-    const relativeByPlatform: Record<string, string> = {
-      'claude-code': '.claude/skills',
-      codex: '.agents/skills',
-      antigravity: '.agents/skills',
-      cursor: '.cursor/skills',
-      'grok-build': '.grok/skills',
-      'kimi-code': '.kimi-code/skills',
-      qwen: '.qwen/skills',
-      zcode: '.zcode/skills',
-      workbuddy: '.workbuddy/skills',
-      kiro: '.kiro/skills',
-      dsh: '.dsh/skills',
-      omp: '.omp/agent/skills',
-    }
-    const relative = relativeByPlatform[platformId]
+    const relative = skillsStore.platforms.find(p => p.id === platformId)?.workspace_skill_dir
     if (!relative || !workspaceDirectory.value) return ''
     const separator = workspaceDirectory.value.includes('\\') ? '\\' : '/'
     return `${workspaceDirectory.value.replace(/[\\/]+$/, '')}${separator}${relative.replaceAll('/', separator)}`
@@ -104,39 +91,77 @@ export const usePluginsStore = defineStore('plugins', () => {
     return counts
   })
 
+  let revision = 0
+  let loadRevision = 0
+  let catalog: ReturnType<typeof buildCatalog> | undefined
+  const searchFailed = ref<string[]>([])
+  const searchError = ref('')
+
+  async function buildCatalog(dir: string) {
+    const failed: string[] = []
+    const native = async (id: string, load: () => Promise<any[]>): Promise<api.PluginSearchResult[]> => {
+      const platform = platforms.value.find(p => p.id === id)
+      if (!platform) return []
+      const items = await load().catch(() => {
+        failed.push(platform.display_name)
+        return []
+      })
+      return items.map(item => ({
+        platform_id: id, platform_name: platform.display_name, kind: 'native',
+        name: item.name, description: item.description || '',
+      }))
+    }
+    const [base, ...groups] = await Promise.all([
+      api.searchPlugins('', dir),
+      native('claude-code', () => api.listClaudePlugins(dir)),
+      ...(dir ? [] : [native('zcode', api.getZCodePlugins), native('qwen', api.getQwenPlugins)]),
+    ])
+    return { rows: [...base.items, ...groups.flat()], failed: [...new Set([...base.failed, ...failed])] }
+  }
+
   async function doSearch(query: string) {
     const trimmed = query.trim()
-    if (!trimmed) {
-      clearSearch()
-      return
-    }
+    if (!trimmed) return clearSearch()
+    const request = ++revision
+    const dir = workspaceDirectory.value
     searchQuery.value = trimmed
+    searchError.value = ''
+    searchFailed.value = []
+    searchResults.value = []
     isSearching.value = true
+    const q = trimmed.toLowerCase()
     try {
-      const results = await api.searchPlugins(trimmed, workspaceDirectory.value)
-      if (searchQuery.value === trimmed) {
-        searchResults.value = results
-
-        // If current platform has 0 matches, auto switch to the first matching platform
-        const currentMatches = results.filter(r => r.platform_id === selectedPlatformId.value).length
-        if (currentMatches === 0 && results.length > 0) {
-          const firstPlatformId = platforms.value.find(p => results.some(r => r.platform_id === p.id))?.id
-          if (firstPlatformId && firstPlatformId !== selectedPlatformId.value) {
-            await selectPlatform(firstPlatformId)
-          }
-        }
+      catalog ??= buildCatalog(dir)
+      const { rows, failed } = await catalog
+      if (request !== revision || dir !== workspaceDirectory.value) return
+      searchFailed.value = failed
+      const results = rows.filter(r => [r.name, r.description, r.folder].some(value => value?.toLowerCase().includes(q)))
+      searchResults.value = results
+      if (results.length && !results.some(r => r.platform_id === selectedPlatformId.value)) {
+        const first = platforms.value.find(p => results.some(r => r.platform_id === p.id))
+        if (first) await selectPlatform(first.id)
       }
+    } catch (e: any) {
+      if (request !== revision) return
+      catalog = undefined
+      searchError.value = e?.General || e?.NotFound || e?.SyncError || e?.message || String(e)
     } finally {
-      if (searchQuery.value === trimmed) {
-        isSearching.value = false
-      }
+      if (request === revision) isSearching.value = false
     }
   }
 
   function clearSearch() {
+    revision++
     searchQuery.value = ''
+    searchError.value = ''
+    searchFailed.value = []
     searchResults.value = []
     isSearching.value = false
+  }
+
+  async function invalidateSearch() {
+    catalog = undefined
+    if (searchQuery.value) await doSearch(searchQuery.value)
   }
 
   async function loadPlatform(id: string) {
@@ -168,20 +193,30 @@ export const usePluginsStore = defineStore('plugins', () => {
   }
 
   async function refreshPlatforms() {
+    const request = ++loadRevision
+    revision++
+    catalog = undefined
     isLoading.value = true
+    isSearching.value = false
+    loadError.value = ''
     try {
       await Promise.all([
         skillsStore.refreshPlatforms(),
         mcpStore.refreshPlatforms(workspaceDirectory.value),
       ])
 
+      if (request !== loadRevision) return
       const nextId = platforms.value.some(platform => platform.id === selectedPlatformId.value)
         ? selectedPlatformId.value
         : platforms.value[0]?.id ?? null
 
       if (nextId) await loadPlatform(nextId)
+      if (request === loadRevision) await invalidateSearch()
+    } catch (e: any) {
+      if (request !== loadRevision) return
+      loadError.value = e?.General || e?.NotFound || e?.SyncError || e?.message || String(e)
     } finally {
-      isLoading.value = false
+      if (request === loadRevision) isLoading.value = false
     }
   }
 
@@ -199,16 +234,14 @@ export const usePluginsStore = defineStore('plugins', () => {
     if (next) localStorage.setItem('ah-plugin-workspace-dir', next)
     else localStorage.removeItem('ah-plugin-workspace-dir')
 
-    isLoading.value = true
-    try {
-      await mcpStore.refreshPlatforms(next)
-      const nextId = platforms.value.some(platform => platform.id === selectedPlatformId.value)
-        ? selectedPlatformId.value
-        : platforms.value[0]?.id ?? null
-      if (nextId) await loadPlatform(nextId)
-    } finally {
-      isLoading.value = false
-    }
+    const id = selectedPlatformId.value || ''
+    skillsStore.clearPlatform(id, next)
+    mcpStore.clearPlatform(id, next)
+    claudePluginsStore.clear()
+    zcodePluginsStore.clear()
+    qwenPluginsStore.clear()
+    searchResults.value = []
+    await refreshPlatforms()
   }
 
   return {
@@ -218,8 +251,8 @@ export const usePluginsStore = defineStore('plugins', () => {
     sharedSkillDir,
     workspaceDirectory,
     isGlobalScope,
-    isLoading,
-    searchQuery,
+    isLoading, loadError,
+    searchQuery, searchError, searchFailed, invalidateSearch,
     searchResults,
     isSearching,
     platformMatchCounts,

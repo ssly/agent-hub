@@ -13,7 +13,8 @@ const TRAY_LOADING_HEIGHT: f64 = 120.0;
 const TRAY_MAX_HEIGHT: f64 = 620.0;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-#[allow(dead_code)]
+const MENU_OPEN_MAIN: &str = "tray-open-main";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_MONITOR: &str = "tray-open-monitor";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_CHECK_UPDATE: &str = "tray-check-update";
@@ -125,7 +126,7 @@ struct NativeHoverPayload {
 }
 
 /// The panel's close button (✕): drop any dock state and hide the window.
-/// The next tray-icon click is always a fresh, centered, undocked open.
+/// The next panel open is always centered and undocked.
 #[tauri::command]
 pub fn close_usage_tray(app: AppHandle) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -920,7 +921,7 @@ fn clear_dock_state(window: &tauri::WebviewWindow) {
     emit_dock_changed(window);
 }
 
-/// A tray-icon / sidebar open is a FRESH open: any dock or pin state is
+/// A tray menu / sidebar open is a FRESH open: any dock or pin state is
 /// dropped, and the panel always reappears centered at loading height.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn reopen_usage_tray(window: &tauri::WebviewWindow, monitor: Option<tauri::Monitor>) {
@@ -1274,6 +1275,7 @@ pub const TRAY_CHECK_UPDATES_EVENT: &str = "tray-check-updates";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct TrayLabels {
     tooltip: &'static str,
+    open_main: &'static str,
     open_monitor: &'static str,
     check_update: &'static str,
     quit: &'static str,
@@ -1284,6 +1286,7 @@ fn tray_labels(locale: &str) -> TrayLabels {
     if locale.to_ascii_lowercase().starts_with("zh") {
         TrayLabels {
             tooltip: "Agent Hub",
+            open_main: "主窗口",
             open_monitor: "监控面板",
             check_update: "检查更新",
             quit: "退出",
@@ -1291,6 +1294,7 @@ fn tray_labels(locale: &str) -> TrayLabels {
     } else {
         TrayLabels {
             tooltip: "Agent Hub",
+            open_main: "Main Window",
             open_monitor: "Monitor Panel",
             check_update: "Check for Updates",
             quit: "Quit",
@@ -1301,6 +1305,7 @@ fn tray_labels(locale: &str) -> TrayLabels {
 /// Owned tray menu items so locale switches can rewrite their titles in place.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct TrayMenuHandles {
+    open_main: tauri::menu::MenuItem<tauri::Wry>,
     open_monitor: tauri::menu::MenuItem<tauri::Wry>,
     check_update: tauri::menu::MenuItem<tauri::Wry>,
     quit: tauri::menu::MenuItem<tauri::Wry>,
@@ -1358,9 +1363,8 @@ pub fn resize_usage_tray(app: AppHandle, height: f64, width: Option<f64>) {
     let _ = (app, width);
 }
 
-/// Open the usage popup from the main window (sidebar button). Same window,
-/// same behavior as a tray-icon click: a fresh open — undocked, unpinned,
-/// centered on the main window's monitor at compact loading height.
+/// Open the usage popup from the tray menu or sidebar, preferring the
+/// monitor under the cursor.
 #[tauri::command]
 pub fn open_usage_tray(app: AppHandle) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1390,6 +1394,7 @@ pub fn apply_locale(app: &AppHandle, locale: &str) {
     {
         let labels = tray_labels(locale);
         if let Some(handles) = app.try_state::<TrayMenuHandles>() {
+            let _ = handles.open_main.set_text(labels.open_main);
             let _ = handles.open_monitor.set_text(labels.open_monitor);
             let _ = handles.check_update.set_text(labels.check_update);
             let _ = handles.quit.set_text(labels.quit);
@@ -1539,8 +1544,8 @@ fn setup_desktop(app: &mut App) -> tauri::Result<()> {
         _ => {}
     });
 
-    // Right-click context menu: Monitor Panel + Check for Updates + Quit.
-    // Left click remains reserved for the usage popup (show_menu_on_left_click=false).
+    // Right-click offers both windows. Left-click always brings main forward.
+    let open_main = MenuItem::with_id(app, MENU_OPEN_MAIN, labels.open_main, true, None::<&str>)?;
     let open_monitor = MenuItem::with_id(
         app,
         MENU_OPEN_MONITOR,
@@ -1556,11 +1561,12 @@ fn setup_desktop(app: &mut App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, MENU_QUIT, labels.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_monitor, &check_update, &quit])?;
+    let menu = Menu::with_items(app, &[&open_main, &open_monitor, &check_update, &quit])?;
     app.manage(TrayMenuHandles {
-        open_monitor: open_monitor.clone(),
-        check_update: check_update.clone(),
-        quit: quit.clone(),
+        open_main,
+        open_monitor,
+        check_update,
+        quit,
     });
 
     // Tray icon: monochrome cutout logo (transparent gaps), embedded as raw
@@ -1580,6 +1586,7 @@ fn setup_desktop(app: &mut App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             match event.id.as_ref() {
+                MENU_OPEN_MAIN => crate::show_main_window(app),
                 MENU_OPEN_MONITOR => {
                     open_usage_tray(app.clone());
                 }
@@ -1602,30 +1609,13 @@ fn setup_desktop(app: &mut App) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
-            let TrayIconEvent::Click {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
-                rect,
                 ..
             } = event
-            else {
-                return;
-            };
-
-            let app = tray.app_handle().clone();
-            if let Some(window) = app.get_webview_window("codex-usage") {
-                // Fresh open on the monitor that holds the tray icon.
-                let window_scale = window.scale_factor().unwrap_or(1.0);
-                let tray_position = rect.position.to_physical::<f64>(window_scale);
-                let tray_size = rect.size.to_physical::<f64>(window_scale);
-                let center_x = tray_position.x + tray_size.width / 2.0;
-                let center_y = tray_position.y + tray_size.height / 2.0;
-                let monitor = app
-                    .monitor_from_point(center_x, center_y)
-                    .ok()
-                    .flatten()
-                    .or_else(|| window.current_monitor().ok().flatten());
-                reopen_usage_tray(&window, monitor);
+            {
+                crate::show_main_window(tray.app_handle());
             }
         })
         .build(app)?;

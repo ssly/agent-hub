@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -45,7 +44,7 @@ fn list_codex_sessions_in_db(db_path: &Path) -> Result<Vec<SessionSummary>, Stri
         "SELECT id, name, title, preview, cwd, model, tokens_used, created_at, updated_at, \
          created_at_ms, updated_at_ms, first_user_message, source \
          FROM threads WHERE {} \
-         ORDER BY COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000) DESC",
+         ORDER BY COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000) DESC, id",
         INTERACTIVE_THREAD_FILTER
     );
     let mut stmt = conn.prepare(&sql).map_err(|err| err.to_string())?;
@@ -481,86 +480,127 @@ fn truncate_chars(value: String, max_chars: usize) -> String {
     }
 }
 
-pub fn search_codex_messages(
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    let db_path = codex_db_path()?;
-    let history_db = codex_history_db_path()?;
-    search_codex_messages_in_db(&db_path, &history_db, query_lower)
+pub(super) fn search_codex_messages(search: &mut super::search::Search) -> Result<(), String> {
+    search_codex_messages_in_db(&codex_db_path()?, &codex_history_db_path()?, search)
 }
 
 fn search_codex_messages_in_db(
     db_path: &Path,
     history_db: &Path,
-    query_lower: &str,
-) -> Result<Vec<crate::session::SessionSearchResult>, String> {
-    if !db_path.exists() || !history_db.exists() {
-        return Ok(Vec::new());
+    search: &mut super::search::Search,
+) -> Result<(), String> {
+    if !db_path.exists() {
+        return Ok(());
     }
-
     let threads = list_codex_sessions_in_db(db_path)?;
-    if threads.is_empty() {
-        return Ok(Vec::new());
+    let conn = if !search.titles_only() && history_db.exists() {
+        Some(open_codex_db_readonly(history_db)?)
+    } else {
+        None
+    };
+    if let Some(conn) = &conn {
+        // Avoid a whole-table scan per candidate on older, unindexed stores.
+        let indexed: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_index_list('thread_items') l
+               JOIN pragma_index_info(l.name) i ON i.seqno=0 AND i.name='thread_id'
+               WHERE l.partial=0)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !indexed && threads.len() > 1 && search.selected_id().is_none() {
+            return search_unindexed(conn, threads, search);
+        }
     }
-    let thread_map: HashMap<String, SessionSummary> = threads
-        .into_iter()
-        .map(|summary| (summary.id.clone(), summary))
-        .collect();
+    for summary in threads {
+        if search.stop()? {
+            break;
+        }
+        search.scan(&summary, |emit| {
+            let conn = conn.as_ref().ok_or("Missing history database")?;
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT item_type, created_at_ms, item_json FROM thread_items
+                 WHERE thread_id = ?1 AND item_type IN ('userMessage','agentMessage','reasoning')
+                 ORDER BY rollout_ordinal ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([&summary.id]).map_err(|e| e.to_string())?;
+            let mut pending = String::new();
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let (Ok(kind), Ok(ts), Ok(json)) = (
+                    row.get::<_, String>(0),
+                    row.get::<_, i64>(1),
+                    row.get::<_, String>(2),
+                ) else {
+                    continue;
+                };
+                let Ok(item) = serde_json::from_str::<Value>(&json) else {
+                    continue;
+                };
+                if let Some(msg) = parse_codex_thread_item(&kind, ts, &item, &mut pending) {
+                    emit(msg)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
 
-    let history_conn = open_codex_db_readonly(history_db)?;
-    let mut stmt = history_conn
+fn search_unindexed(
+    conn: &Connection,
+    mut threads: Vec<SessionSummary>,
+    search: &mut super::search::Search,
+) -> Result<(), String> {
+    threads.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut stmt = conn
         .prepare(
-            "SELECT thread_id, item_type, created_at_ms, item_json \
-             FROM thread_items \
-             WHERE item_type IN ('userMessage', 'agentMessage', 'reasoning') \
-             ORDER BY thread_id ASC, rollout_ordinal ASC",
+            "SELECT thread_id, item_type, created_at_ms, item_json FROM thread_items
+         WHERE item_type IN ('userMessage','agentMessage','reasoning')
+         ORDER BY thread_id, rollout_ordinal",
         )
-        .map_err(|err| err.to_string())?;
-
-    let rows = stmt
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
         .query_map([], |row| {
-            let thread_id: String = row.get(0)?;
-            let item_type: String = row.get(1)?;
-            let created_at_ms: i64 = row.get(2)?;
-            let item_json: String = row.get(3)?;
-            Ok((thread_id, item_type, created_at_ms, item_json))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
         })
-        .map_err(|err| err.to_string())?;
-
-    let mut results = Vec::new();
-    let mut current_thread_id: Option<String> = None;
-    let mut pending_thinking = String::new();
-
-    for row in rows {
-        let Ok((thread_id, item_type, created_at_ms, item_json)) = row else {
-            continue;
-        };
-        let Some(summary) = thread_map.get(&thread_id) else {
-            continue;
-        };
-        if current_thread_id.as_deref() != Some(&thread_id) {
-            current_thread_id = Some(thread_id.clone());
-            pending_thinking.clear();
+        .map_err(|e| e.to_string())?;
+    let mut advance = || rows.next().transpose().map_err(|e| e.to_string());
+    let mut current = advance()?;
+    for summary in threads {
+        if search.stop()? {
+            break;
         }
-        let Ok(item) = serde_json::from_str::<Value>(&item_json) else {
-            continue;
-        };
-        let Some(message) =
-            parse_codex_thread_item(&item_type, created_at_ms, &item, &mut pending_thinking)
-        else {
-            continue;
-        };
-        if message.content.to_lowercase().contains(query_lower) {
-            results.push(crate::session::SessionSearchResult {
-                session_id: summary.id.clone(),
-                session_title: summary.title.clone(),
-                project_path: summary.project_path.clone(),
-                platform_id: PLATFORM_ID.to_string(),
-                message,
-            });
+        // Step past archived, filtered and already paged threads without parsing JSON.
+        while current.as_ref().is_some_and(|row| row.0 < summary.id) {
+            search.check()?;
+            current = advance()?;
         }
+        search.scan(&summary, |emit| {
+            let mut pending = String::new();
+            while let Some((id, kind, ts, json)) = &current {
+                if id != &summary.id {
+                    break;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(json) {
+                    if let Some(message) = parse_codex_thread_item(kind, *ts, &value, &mut pending)
+                    {
+                        emit(message)?;
+                    }
+                }
+                current = advance()?;
+            }
+            Ok(())
+        })?;
     }
-    Ok(results)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -841,8 +881,60 @@ mod tests {
         assert_eq!(last_u.unwrap().content, "查一下 bug");
         assert_eq!(last_a.unwrap().content, "Found the root cause");
 
-        let hits = search_codex_messages_in_db(&db_path, &history_db, "root cause").unwrap();
+        let mut search = super::super::search::Search::new("root cause", Default::default(), 0);
+        search_codex_messages_in_db(&db_path, &history_db, &mut search).unwrap();
+        let hits = search.finish().unwrap().groups;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_title, "Bug Hunt");
+    }
+
+    #[test]
+    fn search_large_history_with_and_without_index() {
+        use super::super::search::{Options, Search};
+        let (dir, db_path) = create_test_codex_db();
+        let history_db = create_test_history_db(dir.path());
+        Connection::open(&db_path).unwrap().execute_batch(
+            "INSERT INTO threads (id,title,cwd) VALUES ('a','Test','/other'),('b','Test','/repo'),('c','Test','/repo');"
+        ).unwrap();
+        let conn = Connection::open(&history_db).unwrap();
+        conn.execute_batch(r#"
+            WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<5100)
+            INSERT INTO thread_items (thread_id,item_id,rollout_ordinal,created_at_ms,item_json,item_type)
+            SELECT 'b',i,i,1000,CASE WHEN i=5100 THEN '{"text":"common 末尾"}' ELSE '{"text":"common"}' END,'agentMessage' FROM seq;
+            INSERT INTO thread_items (thread_id,item_id,rollout_ordinal,created_at_ms,item_json,item_type) VALUES
+            ('a','0',0,1000,'{"text":"common 末尾"}','agentMessage'),
+            ('c','0',0,1000,'{"text":"common 末尾"}','agentMessage');
+        "#).unwrap();
+        for indexed in [false, true] {
+            if indexed {
+                conn.execute_batch("CREATE INDEX by_id ON thread_items(thread_id,rollout_ordinal)")
+                    .unwrap();
+            }
+            for query in ["末尾", "COMMON"] {
+                let mut search = Search::new(
+                    query,
+                    Options {
+                        path_filter: "/repo".into(),
+                        ..Default::default()
+                    },
+                    0,
+                );
+                search_codex_messages_in_db(&db_path, &history_db, &mut search).unwrap();
+                let page = search.finish().unwrap();
+                assert_eq!(page.groups.len(), 2);
+                let group = page.groups.iter().find(|g| g.session_id == "b").unwrap();
+                assert_eq!(group.count, if query == "末尾" { 1 } else { 5101 });
+                let payload = serde_json::to_vec(&page).unwrap();
+                assert!(payload.len() < 1500);
+                if query == "末尾" {
+                    assert_eq!(
+                        serde_json::to_value(group).unwrap()["hits"][0]["ordinal"],
+                        5100
+                    );
+                    let window = get_codex_messages_in_db(&history_db, "b", 5050, 101).unwrap();
+                    assert_eq!(window[50].content, "common 末尾");
+                }
+            }
+        }
     }
 }

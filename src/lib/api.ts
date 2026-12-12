@@ -7,10 +7,9 @@
 
 // Static imports — Vite tree-shakes unused chunks in production
 import { invoke as tauriInvoke } from '@tauri-apps/api/core'
-import * as mockApi from './mock-api'
 
 // Check if we're running inside Tauri
-const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
+export const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
 
 if (typeof window !== 'undefined' && !isTauri) {
   console.log('%c🎨 Agent Hub — Web Debug Mode (mock data)', 'color: #3A6B8C; font-weight: bold; font-size: 14px')
@@ -20,13 +19,15 @@ function snakeToCamel(s: string): string {
   return s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
 }
 
-function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri) {
     return tauriInvoke<T>(cmd, args)
   }
   // Mock mode — dispatch to matching mock function
-  const fnName = snakeToCamel(cmd)
+  const mockApi = await import('./mock-api')
+  const fnName = snakeToCamel(cmd).replace('Zcode', 'ZCode')
   const fn = (mockApi as Record<string, unknown>)[fnName] as ((...a: unknown[]) => Promise<T>) | undefined
+      || (mockApi as Record<string, unknown>)[fnName.replace(/Cmd$/, '')] as ((...a: unknown[]) => Promise<T>) | undefined
       || (mockApi as Record<string, unknown>)[cmd] as ((...a: unknown[]) => Promise<T>) | undefined
   if (fn) {
     const params = args ? Object.values(args) : []
@@ -40,10 +41,10 @@ function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
 export const listPlatforms = () => invoke<any[]>('list_platforms')
 export const getPlatformSkills = (platformId: string, workspaceDir = '') =>
   invoke<any[]>('get_platform_skills', { platformId, workspaceDir: workspaceDir || null })
-export const getSkillDetail = (platformId: string, skillName: string, folder: string, workspaceDir = '') =>
-  invoke<any>('get_skill_detail', { platformId, skillName, folder, workspaceDir: workspaceDir || null })
-export const openSkillFolder = (platformId: string, skillName: string, folder: string, workspaceDir = '') =>
-  invoke<void>('open_skill_folder', { platformId, skillName, folder, workspaceDir: workspaceDir || null })
+export const getSkillDetail = (platformId: string, skillName: string, folder: string, workspaceDir = '', entry?: string) =>
+  invoke<any>('get_skill_detail', { platformId, skillName, folder, workspaceDir: workspaceDir || null, entry })
+export const openSkillFolder = (platformId: string, skillName: string, folder: string, workspaceDir = '', entry?: string) =>
+  invoke<void>('open_skill_folder', { platformId, skillName, folder, workspaceDir: workspaceDir || null, entry })
 export const getSyncTargets = (platformId: string, skillName: string, folder: string) =>
   invoke<any[]>('get_sync_targets', { platformId, skillName, folder })
 export const syncSkill = (
@@ -52,9 +53,10 @@ export const syncSkill = (
   skillName: string,
   folder: string,
   overwrite: boolean,
-  mode: 'symlink' | 'copy' = 'symlink'
+  mode: 'symlink' | 'copy' = 'copy',
+  entry?: string
 ) =>
-  invoke<any>('sync_skill_cmd', { sourcePlatformId, targetPlatformId, skillName, folder, overwrite, mode })
+  invoke<any>('sync_skill_cmd', { sourcePlatformId, targetPlatformId, skillName, folder, overwrite, mode, entry })
 export const syncFolder = (
   sourcePlatformId: string,
   targetPlatformId: string,
@@ -70,7 +72,7 @@ export const setLocale = (locale: string) => invoke<void>('set_locale', { locale
 export interface PluginSearchResult {
   platform_id: string
   platform_name: string
-  kind: 'skill' | 'mcp'
+  kind: 'skill' | 'mcp' | 'native'
   name: string
   folder?: string | null
   description: string
@@ -79,11 +81,11 @@ export interface PluginSearchResult {
 export const searchSkills = (query: string, workspaceDir = '') =>
   invoke<any[]>('search_skills', { query, workspaceDir: workspaceDir || null })
 export const searchPlugins = (query: string, workspaceDir = '') =>
-  invoke<PluginSearchResult[]>('search_plugins', { query, workspaceDir: workspaceDir || null })
-export const readSkillFile = (platformId: string, skillName: string, folder: string, filePath: string, workspaceDir = '') =>
-  invoke<string>('read_skill_file', { platformId, skillName, folder, filePath, workspaceDir: workspaceDir || null })
-export const deleteSkill = (platformId: string, skillName: string, folder: string) =>
-  invoke<void>('delete_skill_cmd', { platformId, skillName, folder })
+  invoke<{ items: PluginSearchResult[]; failed: string[] }>('search_plugins', { query, workspaceDir: workspaceDir || null })
+export const readSkillFile = (platformId: string, skillName: string, folder: string, filePath: string, workspaceDir = '', entry?: string) =>
+  invoke<string>('read_skill_file', { platformId, skillName, folder, filePath, workspaceDir: workspaceDir || null, entry })
+export const deleteSkill = (platformId: string, skillName: string, folder: string, entry?: string) =>
+  invoke<void>('delete_skill_cmd', { platformId, skillName, folder, entry })
 
 // MCP
 export const listMcpPlatforms = (workspaceDir = '') =>
@@ -94,10 +96,10 @@ export const getMcpServer = (platformId: string, name: string, workspaceDir = ''
   invoke<any>('get_mcp_server', { platformId, name, workspaceDir: workspaceDir || null })
 export const saveMcpServer = (platformId: string, name: string, configJson: string) =>
   invoke<void>('save_mcp_server_cmd', { platformId, name, configJson })
-export const deleteMcpServer = (platformId: string, name: string) =>
-  invoke<void>('delete_mcp_server_cmd', { platformId, name })
-export const importMcpServer = (platformId: string, name: string, configText: string) =>
-  invoke<void>('import_mcp_server_cmd', { platformId, name, configText })
+export const deleteMcpServer = (platformId: string, name: string, expected?: string) =>
+  invoke<void>('delete_mcp_server_cmd', { platformId, name, expected })
+export const importMcpServer = (platformId: string, name: string, configText: string, expected?: string) =>
+  invoke<void>('import_mcp_server_cmd', { platformId, name, configText, expected })
 
 // Claude Code native plugins
 export const listClaudePlugins = (workspaceDir = '') =>
@@ -171,8 +173,41 @@ export async function exportSessionsHtml(
     locale,
   })
 }
-export const searchSessionMessages = (platformId: string, query: string) =>
-  invoke<any[]>('search_session_messages', { platformId, query })
+export interface SearchHit {
+  ordinal: number
+  role: string
+  field: 'content' | 'thinking' | 'system'
+  timestamp: number
+  snippet: string
+}
+export interface SearchGroup {
+  platform_id: string
+  session_id: string
+  session_title: string
+  project_path: string
+  metadata: boolean
+  stats?: SessionMessageStats
+  count: number
+  hits: SearchHit[]
+}
+export interface SessionSearchOptions {
+  pathFilter: string
+  role: string
+  days: number
+  extras: boolean
+  titlesOnly: boolean
+  offset: number
+  sessionId?: string
+  hitOffset?: number
+}
+export interface SearchPage {
+  groups: SearchGroup[]
+  next: number | null
+  failed: number
+}
+export const cancelSessionSearch = () => invoke<number>('cancel_session_search')
+export const searchSessionMessages = (platformId: string, query: string, options: SessionSearchOptions, generation: number) =>
+  invoke<SearchPage>('search_session_messages', { platformId, query, options, generation })
 
 /** Message tally as the transcript renders it: `user` counts every prompt,
  *  `assistant` counts turns (consecutive assistant records are one reply). */
@@ -209,8 +244,8 @@ export const getSessionStats = (days: number, pathFilter?: string | null) =>
 
 // Trash
 export const listTrash = () => invoke<any[]>('list_trash_cmd')
-export const restoreTrashItem = (id: string, overwrite = false) =>
-  invoke<void>('restore_trash_item_cmd', { id, overwrite })
+export const restoreTrashItem = (id: string, overwrite = false, newName?: string) =>
+  invoke<void>('restore_trash_item_cmd', { id, overwrite, newName })
 export const permanentlyDeleteTrashItem = (id: string) => invoke<void>('permanently_delete_trash_item_cmd', { id })
 export const emptyTrash = () => invoke<void>('empty_trash_cmd')
 
@@ -340,6 +375,16 @@ export const previewDshHookChange = (action: 'install' | 'uninstall') =>
   invoke<any>('preview_dsh_hook_change', { action })
 export const applyDshHookChange = (action: 'install' | 'uninstall', expectedBeforeHash: string) =>
   invoke<any>('apply_dsh_hook_change', { action, expectedBeforeHash })
+
+export const getPiSessionMonitorSnapshot = () =>
+  invoke<any>('get_pi_session_monitor_snapshot')
+export const deletePiSessionMonitorSession = (sessionId: string) =>
+  invoke<void>('delete_pi_session_monitor_session', { sessionId })
+export const getPiHookStatus = () => invoke<any>('get_pi_hook_status')
+export const previewPiHookChange = (action: 'install' | 'uninstall') =>
+  invoke<any>('preview_pi_hook_change', { action })
+export const applyPiHookChange = (action: 'install' | 'uninstall', expectedBeforeHash: string) =>
+  invoke<any>('apply_pi_hook_change', { action, expectedBeforeHash })
 
 export const getOmpSessionMonitorSnapshot = () =>
   invoke<any>('get_omp_session_monitor_snapshot')

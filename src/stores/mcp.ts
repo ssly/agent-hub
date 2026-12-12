@@ -3,12 +3,15 @@ import { ref } from 'vue'
 import * as api from '@/lib/api'
 
 export const useMcpStore = defineStore('mcp', () => {
+  let generation = 0
+  let catalogGeneration = 0
+  const loadError = ref('')
   const platforms = ref<any[]>([])
   const servers = ref<any[]>([])
   const selectedPlatformId = ref<string | null>(null)
   const workspaceDirectory = ref('')
   const expandedServer = ref<string | null>(null)
-  const serverDetails = ref<Record<string, { config_text: string; format: string }>>({})
+  const serverDetails = ref<Record<string, { config_text: string; preview?: string; format: string }>>({})
 
   // Modal States
   const addModalOpen = ref(false)
@@ -16,63 +19,64 @@ export const useMcpStore = defineStore('mcp', () => {
 
   async function refreshPlatforms(workspaceDir = workspaceDirectory.value) {
     workspaceDirectory.value = workspaceDir
-    platforms.value = await api.listMcpPlatforms(workspaceDir)
-    const exists = platforms.value.some(p => p.id === selectedPlatformId.value)
-    if (!exists && platforms.value.length > 0) {
-      await selectPlatform(platforms.value[0].id, workspaceDir)
-    }
+    const request = ++catalogGeneration
+    const rows = await api.listMcpPlatforms(workspaceDir)
+    if (request === catalogGeneration) platforms.value = rows
   }
 
   async function selectPlatform(id: string, workspaceDir = workspaceDirectory.value) {
-    selectedPlatformId.value = id
-    workspaceDirectory.value = workspaceDir
-    expandedServer.value = null
-    serverDetails.value = {}
+    clearPlatform(id, workspaceDir)
+    const request = generation
     try {
-      servers.value = await api.getMcpServers(id, workspaceDirectory.value)
-    } catch {
-      servers.value = []
+      const rows = await api.getMcpServers(id, workspaceDir)
+      if (request !== generation) return
+      servers.value = rows
+      const platform = platforms.value.find(item => item.id === id)
+      if (platform) platform.server_count = rows.length
+    } catch (e: any) {
+      if (request === generation) loadError.value = e?.NotFound || e?.SyncError || e?.message || String(e)
     }
-    const platform = platforms.value.find(item => item.id === id)
-    if (platform) platform.server_count = servers.value.length
   }
 
-  function clearPlatform(id: string, workspaceDir = workspaceDirectory.value) {
+  function clearPlatform(id: string, workspaceDir = '') {
+    generation++
+    loadError.value = ''
     selectedPlatformId.value = id
     workspaceDirectory.value = workspaceDir
     servers.value = []
     expandedServer.value = null
     serverDetails.value = {}
+    addModalOpen.value = false
   }
 
-  async function toggleServer(name: string) {
-    if (expandedServer.value === name) {
-      expandedServer.value = null
-      return
-    }
-    expandedServer.value = name
-    if (!serverDetails.value[name] && selectedPlatformId.value) {
-      const detail = await api.getMcpServer(selectedPlatformId.value, name, workspaceDirectory.value)
-      serverDetails.value[name] = { config_text: detail.config_text, format: detail.format }
-    }
-  }
-
-  async function createServer(name: string, configText: string) {
+  async function loadDetail(name: string) {
+    const request = generation
     if (!selectedPlatformId.value) return
-    await api.importMcpServer(selectedPlatformId.value, name, configText)
-    await selectPlatform(selectedPlatformId.value)
+    const detail = await api.getMcpServer(selectedPlatformId.value, name, workspaceDirectory.value)
+    if (request === generation) serverDetails.value[name] = detail
+  }
+
+  async function createServer(name: string, configText: string, expected?: string) {
+    const id = selectedPlatformId.value
+    if (!id || workspaceDirectory.value) throw new Error('Read-only scope')
+    const request = generation
+    await api.importMcpServer(id, name, configText, expected)
+    if (generation === request) await selectPlatform(id)
   }
 
   async function deleteServer(name: string) {
-    if (!selectedPlatformId.value) return
-    await api.deleteMcpServer(selectedPlatformId.value, name)
-    await selectPlatform(selectedPlatformId.value)
+    const id = selectedPlatformId.value
+    const expected = serverDetails.value[name]?.config_text
+    if (!id || workspaceDirectory.value || !expected) throw new Error('Read-only or stale server')
+    const request = generation
+    await api.deleteMcpServer(id, name, expected)
+    if (generation === request) await selectPlatform(id)
   }
 
   return {
     platforms, servers, selectedPlatformId, workspaceDirectory, expandedServer, serverDetails,
     addModalOpen,
     deleteConfirmServerName,
-    refreshPlatforms, selectPlatform, clearPlatform, toggleServer, createServer, deleteServer,
+    refreshPlatforms, selectPlatform, clearPlatform, loadDetail, loadError, createServer, deleteServer,
   }
 })
