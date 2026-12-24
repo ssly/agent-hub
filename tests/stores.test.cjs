@@ -198,3 +198,32 @@ test('a refresh finishing during a new selection cannot dismiss its spinner', as
   assert.equal(sessions.isLoading, false)
   assert.equal(sessions.sessions[0].id, 'correct')
 })
+
+test('DeepSeek manual refresh re-checks credentials and reports skip without querying when missing', async () => {
+  let hasKey = false
+  let settingsCalls = 0
+  let usageCalls = 0
+  api.getUsageMonitorSettings = api.setUsageSelectedAgent = async () => ({ listening: { codex: false, deepseek: false } })
+  api.listSwitchProfiles = async () => ({ profiles: [] })
+  api.getDeepseekSettings = async () => {
+    settingsCalls += 1
+    return { has_key: hasKey }
+  }
+  api.getDeepseekUsage = async () => {
+    usageCalls += 1
+    return { fetched_at: 42 }
+  }
+  const model = storeModule('switch').useSwitchStore()
+  await model.selectAgent('deepseek')
+  assert.equal(await model.refreshDeepseekUsage(true), false)
+  assert.equal(settingsCalls, 1)
+  assert.equal(usageCalls, 0)
+  assert.equal(model.deepseekUsageError, null)
+  assert.equal(model.deepseekUsageLastQuery, 0)
+
+  hasKey = true
+  assert.equal(await model.refreshDeepseekUsage(true), true)
+  assert.equal(settingsCalls, 2)
+  assert.equal(usageCalls, 1)
+  assert.equal(model.deepseekUsageLastQuery, 42000)
+})

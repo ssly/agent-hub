@@ -308,262 +308,233 @@ mod tests {
     // Tests modify HOME env var which is not thread-safe; serialize them
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    struct TestHomeGuard {
-        _dir: tempfile::TempDir,
-        orig_home: Option<std::ffi::OsString>,
-    }
-
-    impl TestHomeGuard {
-        fn path(&self) -> &std::path::Path {
-            self._dir.path()
+    /// Execute a test body inside a child test process whose HOME points to a
+    /// fresh temporary directory, so parallel tests never observe a mutated HOME.
+    fn with_isolated_home(test_name: &str, body: impl FnOnce(&std::path::Path)) {
+        if std::env::var_os("AGENT_HUB_TRASH_ISOLATED_HOME").is_some() {
+            let home = dirs::home_dir().expect("isolated HOME must be set");
+            body(&home);
+            return;
         }
-    }
-
-    impl Drop for TestHomeGuard {
-        fn drop(&mut self) {
-            if let Some(ref orig) = self.orig_home {
-                std::env::set_var("HOME", orig);
-            } else {
-                std::env::remove_var("HOME");
-            }
-        }
-    }
-
-    fn setup_test_trash() -> TestHomeGuard {
         let dir = tempfile::tempdir().unwrap();
-        let orig_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", dir.path());
-        TestHomeGuard {
-            _dir: dir,
-            orig_home,
-        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("AGENT_HUB_TRASH_ISOLATED_HOME", "1")
+            .status()
+            .expect("spawn isolated trash test");
+        assert!(
+            status.success(),
+            "isolated trash test {test_name} failed: {status}"
+        );
     }
 
     #[test]
     fn test_empty_trash() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let _dir = setup_test_trash();
-        // Add a skill item
-        let item = TrashItem {
-            id: "test-id-1".to_string(),
-            item_type: TrashItemType::Skill,
-            name: "test-skill".to_string(),
-            platform_id: "test-platform".to_string(),
-            folder: None,
-            original_path: Some("/tmp/test".to_string()),
-            original_config: None,
-            deleted_at: now_secs(),
-        };
-        add_item(item).unwrap();
-
-        // Verify item exists
-        assert_eq!(list_trash().unwrap().len(), 1);
-
-        // Empty trash
-        empty_trash().unwrap();
-
-        // Verify trash is empty
-        assert_eq!(list_trash().unwrap().len(), 0);
-        assert!(!trash_dir().exists());
+        with_isolated_home("trash::tests::test_empty_trash", |_| {
+            let _guard = TEST_LOCK.lock().unwrap();
+            let item = TrashItem {
+                id: "test-id-1".to_string(),
+                item_type: TrashItemType::Skill,
+                name: "test-skill".to_string(),
+                platform_id: "test-platform".to_string(),
+                folder: None,
+                original_path: Some("/tmp/test".to_string()),
+                original_config: None,
+                deleted_at: now_secs(),
+            };
+            add_item(item).unwrap();
+            assert_eq!(list_trash().unwrap().len(), 1);
+            empty_trash().unwrap();
+            assert_eq!(list_trash().unwrap().len(), 0);
+            assert!(!trash_dir().exists());
+        });
     }
 
     #[test]
     fn test_permanently_delete_item() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let _dir = setup_test_trash();
-        // Add a skill item
-        let item = TrashItem {
-            id: "test-id-2".to_string(),
-            item_type: TrashItemType::Skill,
-            name: "test-skill".to_string(),
-            platform_id: "test-platform".to_string(),
-            folder: None,
-            original_path: Some("/tmp/test".to_string()),
-            original_config: None,
-            deleted_at: now_secs(),
-        };
-        add_item(item).unwrap();
-
-        // Create a fake skill directory
-        let skill_dir = skills_dir().join("test-id-2");
-        fs::create_dir_all(&skill_dir).unwrap();
-        let mut file = fs::File::create(skill_dir.join("SKILL.md")).unwrap();
-        file.write_all(b"test content").unwrap();
-
-        // Verify item and directory exist
-        assert_eq!(list_trash().unwrap().len(), 1);
-        assert!(skill_dir.exists());
-
-        // Permanently delete
-        permanently_delete_item("test-id-2").unwrap();
-
-        // Verify item and directory are gone
-        assert_eq!(list_trash().unwrap().len(), 0);
-        assert!(!skill_dir.exists());
+        with_isolated_home("trash::tests::test_permanently_delete_item", |_| {
+            let _guard = TEST_LOCK.lock().unwrap();
+            let item = TrashItem {
+                id: "test-id-2".to_string(),
+                item_type: TrashItemType::Skill,
+                name: "test-skill".to_string(),
+                platform_id: "test-platform".to_string(),
+                folder: None,
+                original_path: Some("/tmp/test".to_string()),
+                original_config: None,
+                deleted_at: now_secs(),
+            };
+            add_item(item).unwrap();
+            let skill_dir = skills_dir().join("test-id-2");
+            fs::create_dir_all(&skill_dir).unwrap();
+            let mut file = fs::File::create(skill_dir.join("SKILL.md")).unwrap();
+            file.write_all(b"test content").unwrap();
+            assert_eq!(list_trash().unwrap().len(), 1);
+            assert!(skill_dir.exists());
+            permanently_delete_item("test-id-2").unwrap();
+            assert_eq!(list_trash().unwrap().len(), 0);
+            assert!(!skill_dir.exists());
+        });
     }
 
     #[test]
     fn test_permanently_delete_mcp_item() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let _dir = setup_test_trash();
-        // Add an MCP item
-        let item = TrashItem {
-            id: "test-id-3".to_string(),
-            item_type: TrashItemType::Mcp,
-            name: "test-mcp".to_string(),
-            platform_id: "test-platform".to_string(),
-            folder: None,
-            original_path: None,
-            original_config: Some(serde_json::json!({"key": "value"})),
-            deleted_at: now_secs(),
-        };
-        add_item(item).unwrap();
-
-        // Verify item exists
-        assert_eq!(list_trash().unwrap().len(), 1);
-
-        // Permanently delete
-        permanently_delete_item("test-id-3").unwrap();
-
-        // Verify item is gone
-        assert_eq!(list_trash().unwrap().len(), 0);
+        with_isolated_home("trash::tests::test_permanently_delete_mcp_item", |_| {
+            let _guard = TEST_LOCK.lock().unwrap();
+            let item = TrashItem {
+                id: "test-id-3".to_string(),
+                item_type: TrashItemType::Mcp,
+                name: "test-mcp".to_string(),
+                platform_id: "test-platform".to_string(),
+                folder: None,
+                original_path: None,
+                original_config: Some(serde_json::json!({"key": "value"})),
+                deleted_at: now_secs(),
+            };
+            add_item(item).unwrap();
+            assert_eq!(list_trash().unwrap().len(), 1);
+            permanently_delete_item("test-id-3").unwrap();
+            assert_eq!(list_trash().unwrap().len(), 0);
+        });
     }
 
     #[test]
     fn test_permanently_delete_skill_item_when_trash_path_is_file() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let _dir = setup_test_trash();
-
-        let item = TrashItem {
-            id: "test-id-4".to_string(),
-            item_type: TrashItemType::Skill,
-            name: "broken-skill".to_string(),
-            platform_id: "test-platform".to_string(),
-            folder: None,
-            original_path: Some("/tmp/test".to_string()),
-            original_config: None,
-            deleted_at: now_secs(),
-        };
-        add_item(item).unwrap();
-
-        // A skill trash path can also be a file (not just a directory).
-        fs::create_dir_all(skills_dir()).unwrap();
-        let skill_path = skills_dir().join("test-id-4");
-        fs::write(&skill_path, "not a directory").unwrap();
-
-        permanently_delete_item("test-id-4").unwrap();
-        assert_eq!(list_trash().unwrap().len(), 0);
-        assert!(!skill_path.exists());
+        with_isolated_home(
+            "trash::tests::test_permanently_delete_skill_item_when_trash_path_is_file",
+            |_| {
+                let _guard = TEST_LOCK.lock().unwrap();
+                let item = TrashItem {
+                    id: "test-id-4".to_string(),
+                    item_type: TrashItemType::Skill,
+                    name: "broken-skill".to_string(),
+                    platform_id: "test-platform".to_string(),
+                    folder: None,
+                    original_path: Some("/tmp/test".to_string()),
+                    original_config: None,
+                    deleted_at: now_secs(),
+                };
+                add_item(item).unwrap();
+                fs::create_dir_all(skills_dir()).unwrap();
+                let skill_path = skills_dir().join("test-id-4");
+                fs::write(&skill_path, "not a directory").unwrap();
+                permanently_delete_item("test-id-4").unwrap();
+                assert_eq!(list_trash().unwrap().len(), 0);
+                assert!(!skill_path.exists());
+            },
+        );
     }
 
     #[test]
     fn test_restore_conflict_then_overwrite() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let dir = setup_test_trash();
-
-        // Delete a skill into the trash, then re-create a same-named one at
-        // the original location (the user rebuilt it after deleting).
-        let orig = dir.path().join("skills").join("myskill");
-        fs::create_dir_all(&orig).unwrap();
-        fs::write(orig.join("SKILL.md"), b"trash version").unwrap();
-        move_skill_to_trash("p", "myskill", "", &orig).unwrap();
-        assert!(!orig.exists());
-        fs::create_dir_all(&orig).unwrap();
-        fs::write(orig.join("SKILL.md"), b"new version").unwrap();
-
-        let id = list_trash().unwrap()[0].id.clone();
-
-        // No overwrite: stable conflict marker, item stays in trash, the
-        // re-created skill is untouched.
-        let err = restore_item(&id, false).unwrap_err();
-        assert_eq!(err, "restore_conflict");
-        assert_eq!(list_trash().unwrap().len(), 1);
-        assert_eq!(
-            fs::read_to_string(orig.join("SKILL.md")).unwrap(),
-            "new version"
-        );
-
-        // Overwrite: the trashed version replaces the re-created one.
-        restore_item(&id, true).unwrap();
-        assert_eq!(
-            fs::read_to_string(orig.join("SKILL.md")).unwrap(),
-            "trash version"
-        );
-        assert_eq!(list_trash().unwrap().len(), 0);
+        with_isolated_home("trash::tests::test_restore_conflict_then_overwrite", |dir| {
+            let _guard = TEST_LOCK.lock().unwrap();
+            let orig = dir.join("skills").join("myskill");
+            fs::create_dir_all(&orig).unwrap();
+            fs::write(orig.join("SKILL.md"), b"trash version").unwrap();
+            move_skill_to_trash("p", "myskill", "", &orig).unwrap();
+            assert!(!orig.exists());
+            fs::create_dir_all(&orig).unwrap();
+            fs::write(orig.join("SKILL.md"), b"new version").unwrap();
+            let id = list_trash().unwrap()[0].id.clone();
+            let err = restore_item(&id, false).unwrap_err();
+            assert_eq!(err, "restore_conflict");
+            assert_eq!(list_trash().unwrap().len(), 1);
+            assert_eq!(
+                fs::read_to_string(orig.join("SKILL.md")).unwrap(),
+                "new version"
+            );
+            restore_item(&id, true).unwrap();
+            assert_eq!(
+                fs::read_to_string(orig.join("SKILL.md")).unwrap(),
+                "trash version"
+            );
+            assert_eq!(list_trash().unwrap().len(), 0);
+        });
     }
 
     #[cfg(unix)]
     #[test]
     fn trash_relative_link_and_broken_index_preserve_source() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let home = setup_test_trash();
-        let src = home.path().join("src");
-        let link = home.path().join("link");
-        fs::create_dir(&src).unwrap();
-        fs::write(src.join("SKILL.md"), "original").unwrap();
-        std::os::unix::fs::symlink("src", &link).unwrap();
-        move_skill_to_trash("a", "link", "", &link).unwrap();
-        let first = list_trash().unwrap().pop().unwrap();
-        restore_item(&first.id, false).unwrap();
-        assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("src"));
-        move_skill_to_trash("a", "link", "", &link).unwrap();
-        let second = list_trash().unwrap().pop().unwrap();
-        permanently_delete_item(&second.id).unwrap();
-        assert!(skills_dir().join(second.id).symlink_metadata().is_err());
-        fs::write(index_path(), "corrupt").unwrap();
-        assert!(move_skill_to_trash("a", "src", "", &src).is_err());
-        assert_eq!(
-            fs::read_to_string(src.join("SKILL.md")).unwrap(),
-            "original"
+        with_isolated_home(
+            "trash::tests::trash_relative_link_and_broken_index_preserve_source",
+            |home| {
+                let _guard = TEST_LOCK.lock().unwrap();
+                let src = home.join("src");
+                let link = home.join("link");
+                fs::create_dir(&src).unwrap();
+                fs::write(src.join("SKILL.md"), "original").unwrap();
+                std::os::unix::fs::symlink("src", &link).unwrap();
+                move_skill_to_trash("a", "link", "", &link).unwrap();
+                let first = list_trash().unwrap().pop().unwrap();
+                restore_item(&first.id, false).unwrap();
+                assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("src"));
+                move_skill_to_trash("a", "link", "", &link).unwrap();
+                let second = list_trash().unwrap().pop().unwrap();
+                permanently_delete_item(&second.id).unwrap();
+                assert!(skills_dir().join(second.id).symlink_metadata().is_err());
+                fs::write(index_path(), "corrupt").unwrap();
+                assert!(move_skill_to_trash("a", "src", "", &src).is_err());
+                assert_eq!(
+                    fs::read_to_string(src.join("SKILL.md")).unwrap(),
+                    "original"
+                );
+            },
         );
     }
 
     #[cfg(unix)]
     #[test]
     fn mcp_conflict_and_failures_keep_originals() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let _home = setup_test_trash();
-        let old = serde_json::json!({"command":"old"});
-        let new = serde_json::json!({"command":"new"});
-        crate::mcp::save_mcp_server("cursor", "demo", old.clone()).unwrap();
-        crate::mcp::delete_mcp_server("cursor", "demo", None).unwrap();
-        let id = list_trash().unwrap()[0].id.clone();
-        crate::mcp::save_mcp_server("cursor", "demo", new.clone()).unwrap();
-        assert_eq!(restore_item(&id, false).unwrap_err(), "restore_conflict");
-        assert_eq!(
-            crate::mcp::read_mcp_server("cursor", "demo")
-                .unwrap()
-                .config,
-            new
+        with_isolated_home(
+            "trash::tests::mcp_conflict_and_failures_keep_originals",
+            |_| {
+                let _guard = TEST_LOCK.lock().unwrap();
+                let old = serde_json::json!({"command":"old"});
+                let new = serde_json::json!({"command":"new"});
+                crate::mcp::save_mcp_server("cursor", "demo", old.clone()).unwrap();
+                crate::mcp::delete_mcp_server("cursor", "demo", None).unwrap();
+                let id = list_trash().unwrap()[0].id.clone();
+                crate::mcp::save_mcp_server("cursor", "demo", new.clone()).unwrap();
+                assert_eq!(restore_item(&id, false).unwrap_err(), "restore_conflict");
+                assert_eq!(
+                    crate::mcp::read_mcp_server("cursor", "demo")
+                        .unwrap()
+                        .config,
+                    new
+                );
+                restore_item(&id, true).unwrap();
+                assert_eq!(
+                    crate::mcp::read_mcp_server("cursor", "demo")
+                        .unwrap()
+                        .config,
+                    old
+                );
+                let second = move_mcp_to_trash("cursor", "demo", new.clone()).unwrap();
+                assert!(restore_as(&second, true, Some("demo")).is_err());
+                restore_as(&second, false, Some("alternate")).unwrap();
+                assert_eq!(
+                    crate::mcp::read_mcp_server("cursor", "demo")
+                        .unwrap()
+                        .config,
+                    old
+                );
+                assert_eq!(
+                    crate::mcp::read_mcp_server("cursor", "alternate")
+                        .unwrap()
+                        .config,
+                    new
+                );
+                let bad = move_mcp_to_trash("missing", "demo", old).unwrap();
+                assert!(restore_item(&bad, false).is_err());
+                assert_eq!(list_trash().unwrap()[0].id, bad);
+                fs::write(index_path(), "corrupt").unwrap();
+                assert!(crate::mcp::delete_mcp_server("cursor", "demo", None).is_err());
+                assert!(crate::mcp::read_mcp_server("cursor", "demo").is_ok());
+                assert_eq!(fs::read_to_string(index_path()).unwrap(), "corrupt");
+            },
         );
-        restore_item(&id, true).unwrap();
-        assert_eq!(
-            crate::mcp::read_mcp_server("cursor", "demo")
-                .unwrap()
-                .config,
-            old
-        );
-        let second = move_mcp_to_trash("cursor", "demo", new.clone()).unwrap();
-        assert!(restore_as(&second, true, Some("demo")).is_err());
-        restore_as(&second, false, Some("alternate")).unwrap();
-        assert_eq!(
-            crate::mcp::read_mcp_server("cursor", "demo")
-                .unwrap()
-                .config,
-            old
-        );
-        assert_eq!(
-            crate::mcp::read_mcp_server("cursor", "alternate")
-                .unwrap()
-                .config,
-            new
-        );
-        let bad = move_mcp_to_trash("missing", "demo", old).unwrap();
-        assert!(restore_item(&bad, false).is_err());
-        assert_eq!(list_trash().unwrap()[0].id, bad);
-        fs::write(index_path(), "corrupt").unwrap();
-        assert!(crate::mcp::delete_mcp_server("cursor", "demo", None).is_err());
-        assert!(crate::mcp::read_mcp_server("cursor", "demo").is_ok());
-        assert_eq!(fs::read_to_string(index_path()).unwrap(), "corrupt");
     }
 }

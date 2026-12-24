@@ -163,19 +163,26 @@ export const useSwitchStore = defineStore('switch', () => {
     } catch { /* keep previous */ }
   }
 
-  async function refreshDeepseekUsage(force = false) {
-    if (selectedAgent.value !== 'deepseek' || deepseekUsageLoading.value) return
-    if (!deepseekSettings.value) await loadDeepseekSettings()
-    if (!deepseekSettings.value?.has_key) return
+  async function refreshDeepseekUsage(force = false): Promise<boolean> {
+    if (selectedAgent.value !== 'deepseek' || deepseekUsageLoading.value) return false
+    if (!deepseekSettings.value || force) await loadDeepseekSettings()
+    if (!deepseekSettings.value?.has_key) {
+      deepseekUsage.value = null
+      deepseekUsageLastQuery.value = 0
+      deepseekUsageError.value = null
+      return false
+    }
     deepseekUsageLoading.value = true
     deepseekUsageError.value = null
     try {
       deepseekUsage.value = await api.getDeepseekUsage(force)
       deepseekUsageLastQuery.value = (deepseekUsage.value.fetched_at || Math.floor(Date.now() / 1000)) * 1000
+      return true
     } catch (reason: any) {
       deepseekUsageError.value = String(reason?.message || reason)
       deepseekUsage.value = null
       deepseekUsageLastQuery.value = 0
+      return false
     } finally {
       deepseekUsageLoading.value = false
     }

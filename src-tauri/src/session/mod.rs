@@ -303,33 +303,48 @@ fn fold_role_counts<'a>(
 /// renders, so the footer always agrees with the bubbles on screen: every
 /// user record is one message, and consecutive assistant records form one
 /// turn (tool round-trips inside a turn are not separate replies).
-pub fn count_session_messages(
-    platform_id: &str,
-    session_id: &str,
-) -> Result<SessionMessageStats, String> {
+fn count_paged_messages<T, F>(
+    page_size: usize,
+    mut fetch_page: F,
+    mut role_of: impl FnMut(&T) -> &str,
+) -> Result<SessionMessageStats, String>
+where
+    F: FnMut(usize, usize) -> Result<Vec<T>, String>,
+{
     let mut stats = SessionMessageStats::default();
     let mut offset = 0usize;
     let mut in_assistant_turn = false;
 
     loop {
-        let page = get_session_messages(platform_id, session_id, offset, STATS_PAGE_SIZE)?;
+        let page = fetch_page(offset, page_size)?;
         if page.is_empty() {
             break;
         }
         let received = page.len();
         fold_role_counts(
-            page.iter().map(|message| message.role.as_str()),
+            page.iter().map(|message| role_of(message)),
             &mut stats,
             &mut in_assistant_turn,
         );
         offset = offset.saturating_add(received);
-        if received < STATS_PAGE_SIZE {
+        if received < page_size {
             break;
         }
     }
 
     stats.total = stats.user.saturating_add(stats.assistant);
     Ok(stats)
+}
+
+pub fn count_session_messages(
+    platform_id: &str,
+    session_id: &str,
+) -> Result<SessionMessageStats, String> {
+    count_paged_messages(
+        STATS_PAGE_SIZE,
+        |offset, limit| get_session_messages(platform_id, session_id, offset, limit),
+        |message| message.role.as_str(),
+    )
 }
 
 fn cached_session_message_stats(
@@ -1498,53 +1513,37 @@ mod tests {
     /// pages the same transcript 30 at a time. Both must fold to the same
     /// numbers — that is what keeps the footer in step with the bubbles on
     /// screen, including assistant turns straddling a page boundary.
+    /// Use a synthetic transcript so parallel tests mutating HOME (or active
+    /// local sessions) cannot make this invariant check flaky.
     #[test]
     fn message_stats_match_the_panel_paging() {
-        let Ok(platforms) = list_session_platforms(None, None) else {
-            return;
-        };
-        for platform in platforms.iter().take(4) {
-            let Ok(sessions) = list_sessions_all(&platform.id) else {
-                continue;
+        let mut roles: Vec<&str> = Vec::with_capacity(STATS_PAGE_SIZE + 65);
+        for i in 0..(STATS_PAGE_SIZE + 65) {
+            let role = if i == 29 || i == 30 || i == STATS_PAGE_SIZE - 1 || i == STATS_PAGE_SIZE {
+                // Assistant turns intentionally straddle both page boundaries.
+                "assistant"
+            } else if i % 5 == 0 {
+                "user"
+            } else {
+                "assistant"
             };
-            let Some(session) = sessions.first() else {
-                continue;
-            };
-            let Ok(stats) = count_session_messages(&platform.id, &session.id) else {
-                continue;
-            };
-
-            let mut manual = SessionMessageStats::default();
-            let mut in_assistant_turn = false;
-            let mut offset = 0usize;
-            loop {
-                let Ok(page) = get_session_messages(&platform.id, &session.id, offset, 30) else {
-                    break;
-                };
-                if page.is_empty() {
-                    break;
-                }
-                let received = page.len();
-                fold_role_counts(
-                    page.iter().map(|message| message.role.as_str()),
-                    &mut manual,
-                    &mut in_assistant_turn,
-                );
-                offset += received;
-                if received < 30 {
-                    break;
-                }
-            }
-            manual.total = manual.user + manual.assistant;
-
-            assert_eq!(
-                (stats.total, stats.user, stats.assistant),
-                (manual.total, manual.user, manual.assistant),
-                "platform {} session {}",
-                platform.id,
-                session.id
-            );
+            roles.push(role);
         }
+        let slice_page = |offset: usize, limit: usize| -> Result<Vec<&str>, String> {
+            let end = offset.saturating_add(limit).min(roles.len());
+            if offset >= roles.len() {
+                return Ok(Vec::new());
+            }
+            Ok(roles[offset..end].to_vec())
+        };
+        let stats = count_paged_messages(STATS_PAGE_SIZE, slice_page, |r| r).expect("stats");
+        let panel = count_paged_messages(30, slice_page, |r| r).expect("panel");
+
+        assert_eq!(
+            (stats.total, stats.user, stats.assistant),
+            (panel.total, panel.user, panel.assistant),
+        );
+        assert!(stats.user > 0 && stats.assistant > 0);
     }
 
     #[test]

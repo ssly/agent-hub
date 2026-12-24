@@ -234,9 +234,10 @@ async function handleRefreshKiro() {
 
 async function handleRefreshDeepSeek() {
   if (store.deepseekUsageLoading) return
-  await store.refreshDeepseekUsage(true)
+  const refreshed = await store.refreshDeepseekUsage(true)
   if (store.deepseekUsageError) showToast(t('switch.usage_failed'), 'error')
-  else showToast(t('switch.usage_refresh_toast'), 'success')
+  else if (!store.deepseekSettings?.has_key) showToast(t('switch.deepseek_no_key_hint'), 'warning')
+  else if (refreshed) showToast(t('switch.usage_refresh_toast'), 'success')
 }
 
 const addNote = ref('')
