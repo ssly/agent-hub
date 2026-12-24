@@ -57,9 +57,19 @@ pub fn get_claude_messages(
 }
 
 pub fn delete_claude_session(session_id: &str) -> Result<(), String> {
-    let projects_dir = claude_projects_dir()?;
-    let ignored_project_prefixes = claude_ignored_project_prefixes()?;
-    delete_claude_session_in_projects_dir(&projects_dir, session_id, &ignored_project_prefixes)
+    let ignored_project_prefixes = claude_ignored_project_prefixes().unwrap_or_default();
+    let mut last_err = None;
+    for projects_dir in claude_projects_dirs()? {
+        match delete_claude_session_in_projects_dir(
+            &projects_dir,
+            session_id,
+            &ignored_project_prefixes,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| format!("Claude session not found: {}", session_id)))
 }
 
 fn extract_xml_tag_inner(text: &str, tag: &str) -> Option<String> {
@@ -120,6 +130,7 @@ fn update_title_from_record(
     data: &Value,
     custom_title: &mut Option<String>,
     ai_title: &mut Option<String>,
+    summary_title: &mut Option<String>,
 ) {
     let record_type = data.get("type").and_then(|value| value.as_str());
     if record_type == Some("custom-title") {
@@ -140,6 +151,15 @@ fn update_title_from_record(
         {
             *ai_title = Some(value.to_string());
         }
+    } else if record_type == Some("summary") {
+        if let Some(value) = data
+            .get("summary")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            *summary_title = Some(value.to_string());
+        }
     }
 }
 
@@ -159,6 +179,7 @@ fn extract_session_summary(
 
     let mut custom_title: Option<String> = None;
     let mut ai_title: Option<String> = None;
+    let mut summary_title: Option<String> = None;
     let mut first_user_message: Option<String> = None;
     let mut model: Option<String> = None;
     let mut started_at: Option<i64> = None;
@@ -173,8 +194,9 @@ fn extract_session_summary(
             break;
         }
         head_count += 1;
-        let line = String::from_utf8_lossy(&buf);
-        let Ok(data) = serde_json::from_str::<Value>(&line) else {
+        let raw_line = String::from_utf8_lossy(&buf);
+        let line = super::jsonl::strip_bom(raw_line.trim_end_matches(['\r', '\n']));
+        let Ok(data) = serde_json::from_str::<Value>(line) else {
             continue;
         };
 
@@ -192,7 +214,7 @@ fn extract_session_summary(
                 .filter(|value| !value.is_empty());
         }
 
-        update_title_from_record(&data, &mut custom_title, &mut ai_title);
+        update_title_from_record(&data, &mut custom_title, &mut ai_title, &mut summary_title);
 
         let record_type = data.get("type").and_then(|value| value.as_str());
         if record_type == Some("user")
@@ -240,11 +262,12 @@ fn extract_session_summary(
             if read == 0 {
                 break;
             }
-            let line = String::from_utf8_lossy(&buf);
-            let Ok(data) = serde_json::from_str::<Value>(&line) else {
+            let raw_line = String::from_utf8_lossy(&buf);
+            let line = super::jsonl::strip_bom(raw_line.trim_end_matches(['\r', '\n']));
+            let Ok(data) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            update_title_from_record(&data, &mut custom_title, &mut ai_title);
+            update_title_from_record(&data, &mut custom_title, &mut ai_title, &mut summary_title);
         }
     }
 
@@ -258,6 +281,7 @@ fn extract_session_summary(
     let started_at = started_at.unwrap_or(updated_at);
     let title = custom_title
         .or(ai_title)
+        .or(summary_title)
         .or_else(|| {
             first_user_message
                 .clone()
@@ -293,16 +317,20 @@ fn visit_claude(
     mut emit: impl FnMut(SessionMessage) -> Result<bool, String>,
 ) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
     let mut pending_thinking = String::new();
     let mut pending_ts = 0i64;
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let data: Value = match serde_json::from_str(&line) {
+    loop {
+        buf.clear();
+        let read = reader.read_until(b'\n', &mut buf).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        let raw_line = String::from_utf8_lossy(&buf);
+        let line = super::jsonl::strip_bom(raw_line.trim_end_matches(['\r', '\n']));
+        let data: Value = match serde_json::from_str(line) {
             Ok(value) => value,
             Err(_) => continue,
         };
@@ -431,18 +459,22 @@ pub fn last_claude_messages(
     let path = find_session_file(session_id)
         .ok_or_else(|| format!("Claude session not found: {}", session_id))?;
     let file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
     let mut last_user = None;
     let mut last_assistant = None;
     let mut pending_thinking = String::new();
     let mut pending_ts = 0i64;
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let data: Value = match serde_json::from_str(&line) {
+    loop {
+        buf.clear();
+        let read = reader.read_until(b'\n', &mut buf).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        let raw_line = String::from_utf8_lossy(&buf);
+        let line = super::jsonl::strip_bom(raw_line.trim_end_matches(['\r', '\n']));
+        let data: Value = match serde_json::from_str(line) {
             Ok(value) => value,
             Err(_) => continue,
         };
@@ -467,9 +499,15 @@ pub fn last_claude_messages(
 }
 
 fn find_session_file(session_id: &str) -> Option<PathBuf> {
-    let projects_dir = claude_projects_dir().ok()?;
-    let ignored_project_prefixes = claude_ignored_project_prefixes().ok()?;
-    find_session_file_in_projects_dir(&projects_dir, &ignored_project_prefixes, session_id)
+    let ignored_project_prefixes = claude_ignored_project_prefixes().unwrap_or_default();
+    for projects_dir in claude_projects_dirs().ok()? {
+        if let Some(path) =
+            find_session_file_in_projects_dir(&projects_dir, &ignored_project_prefixes, session_id)
+        {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn find_session_file_in_projects_dir(
@@ -489,9 +527,21 @@ fn find_session_file_in_projects_dir(
     found
 }
 
-fn claude_projects_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
-    Ok(join_relative(home, ".claude/projects"))
+fn claude_projects_dirs() -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    if let Some(custom) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(custom).join("projects"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        let default = join_relative(home, ".claude/projects");
+        if !dirs.contains(&default) {
+            dirs.push(default);
+        }
+    }
+    if dirs.is_empty() {
+        return Err("Unable to resolve HOME directory".to_string());
+    }
+    Ok(dirs)
 }
 
 fn collect_claude_session_candidates() -> Result<Vec<ClaudeSessionCandidate>, String> {
@@ -517,13 +567,29 @@ fn collect_claude_session_candidates() -> Result<Vec<ClaudeSessionCandidate>, St
     Ok(candidates)
 }
 
-fn for_each_claude_session_file<F>(visitor: F) -> Result<(), String>
+fn for_each_claude_session_file<F>(mut visitor: F) -> Result<(), String>
 where
     F: FnMut(&Path, String),
 {
-    let projects_dir = claude_projects_dir()?;
-    let ignored_project_prefixes = claude_ignored_project_prefixes()?;
-    for_each_claude_session_file_in_dir(&projects_dir, &ignored_project_prefixes, visitor)
+    let ignored_project_prefixes = claude_ignored_project_prefixes().unwrap_or_default();
+    let mut seen_ids = std::collections::HashSet::new();
+    for projects_dir in claude_projects_dirs()? {
+        let _ = for_each_claude_session_file_in_dir(
+            &projects_dir,
+            &ignored_project_prefixes,
+            |path, project_path| {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if stem.is_empty() || seen_ids.insert(stem) {
+                    visitor(path, project_path);
+                }
+            },
+        );
+    }
+    Ok(())
 }
 
 fn for_each_claude_session_file_in_dir<F>(
@@ -538,25 +604,23 @@ where
         return Ok(());
     }
 
-    let project_entries = fs::read_dir(&projects_dir).map_err(|err| err.to_string())?;
+    let project_entries = fs::read_dir(projects_dir).map_err(|err| err.to_string())?;
     for project_entry in project_entries {
         let project_entry = match project_entry {
             Ok(value) => value,
             Err(_) => continue,
         };
-        if !project_entry
-            .file_type()
-            .map(|file_type| file_type.is_dir())
-            .unwrap_or(false)
-        {
+        let project_dir_path = project_entry.path();
+        // Follow symlinks / NTFS junctions on Windows instead of relying on d_type.
+        if !project_dir_path.is_dir() {
             continue;
         }
 
         let project_path = project_entry.file_name().to_string_lossy().to_string();
-        if is_ignored_project_dir(&project_path, &ignored_project_prefixes) {
+        if is_ignored_project_dir(&project_path, ignored_project_prefixes) {
             continue;
         }
-        let session_entries = match fs::read_dir(project_entry.path()) {
+        let session_entries = match fs::read_dir(&project_dir_path) {
             Ok(entries) => entries,
             Err(_) => continue,
         };
@@ -566,15 +630,15 @@ where
                 Ok(value) => value,
                 Err(_) => continue,
             };
-            if !session_entry
-                .file_type()
-                .map(|file_type| file_type.is_file())
-                .unwrap_or(false)
-            {
+            let path = session_entry.path();
+            if !path.is_file() {
                 continue;
             }
-            let path = session_entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+            {
                 continue;
             }
             visitor(&path, project_path.clone());
@@ -625,10 +689,22 @@ fn encode_claude_project_dir_name(path: &str) -> String {
 
 fn is_ignored_project_dir(project_dir: &str, ignored_prefixes: &[String]) -> bool {
     ignored_prefixes.iter().any(|prefix| {
-        project_dir == prefix
-            || project_dir
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('-'))
+        #[cfg(target_os = "windows")]
+        {
+            let dir_l = project_dir.to_ascii_lowercase();
+            let pre_l = prefix.to_ascii_lowercase();
+            dir_l == pre_l
+                || dir_l
+                    .strip_prefix(&pre_l)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            project_dir == prefix
+                || project_dir
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        }
     })
 }
 
@@ -1021,5 +1097,44 @@ mod tests {
         assert_eq!(summary.title, "/retro weekly");
         let page = read_claude_messages_from_file(&path, 0, 10).expect("page");
         assert_eq!(page[0].content, "/retro weekly");
+    }
+
+    #[test]
+    fn windows_bom_crlf_invalid_utf8_summary_and_symlink_dir() {
+        let dir = tempdir().expect("temp dir");
+        let real_proj = dir.path().join("C--Users-demo-app");
+        fs::create_dir_all(&real_proj).unwrap();
+        let file = real_proj.join("win-sess.JSONL");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"\xef\xbb\xbf{\"type\":\"user\",\"cwd\":\"C:\\\\Users\\\\demo\\\\app\",\"message\":{\"content\":\"Windows \xe4\xbc\x9a\xe8\xaf\x9d\"},\"timestamp\":\"2026-12-20T08:00:00Z\"}\r\n",
+        );
+        raw.extend_from_slice(b"corrupt-\xff-\xfe\r\n");
+        raw.extend_from_slice(
+            b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]},\"timestamp\":\"2026-12-20T08:00:05Z\"}\r\n",
+        );
+        raw.extend_from_slice(b"{\"type\":\"summary\",\"summary\":\"Windows Summary Title\"}\r\n");
+        fs::write(&file, raw).unwrap();
+
+        let scan_root = dir.path().join("projects");
+        fs::create_dir_all(&scan_root).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_proj, scan_root.join("linked-proj")).unwrap();
+        #[cfg(not(unix))]
+        let _ = fs::create_dir_all(scan_root.join("linked-proj"));
+
+        let mut found = Vec::new();
+        for_each_claude_session_file_in_dir(&scan_root, &[], |p, _| found.push(p.to_path_buf()))
+            .unwrap();
+        #[cfg(unix)]
+        assert_eq!(found.len(), 1);
+
+        let summary = extract_session_summary(&file, "fallback", Some(1000)).unwrap();
+        assert_eq!(summary.title, "Windows Summary Title");
+        assert_eq!(summary.project_path, r"C:\Users\demo\app");
+        let msgs = read_claude_messages_from_file(&file, 0, 10).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content, "Windows 会话");
+        assert_eq!(msgs[1].content, "ok");
     }
 }
