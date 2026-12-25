@@ -75,9 +75,23 @@ export function getErrorMessage(error: any): string {
   return String(error)
 }
 
+export function isWindowsClient(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Windows|Win32|Win64/i.test(navigator.userAgent || navigator.platform || '')
+}
+
 export function shortenPath(path?: string | null): string {
   if (!path) return ''
-  return path.replace(/^(\/Users\/[^/]+|C:\\Users\\[^\\]+)/, '~')
+  // Windows paths (e.g. C:\Users\Alice\AppData\Local\... or C:\Users\Alice\.claude\skills)
+  if (/^[A-Za-z]:[\\/]/.test(path)) {
+    const normalized = path.replace(/\//g, '\\')
+    const localAppData = normalized.replace(/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local(?=$|\\)/i, '%LOCALAPPDATA%')
+    if (localAppData !== normalized) return localAppData
+    const roamingAppData = normalized.replace(/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Roaming(?=$|\\)/i, '%APPDATA%')
+    if (roamingAppData !== normalized) return roamingAppData
+    return normalized.replace(/^[A-Za-z]:\\Users\\[^\\]+(?=$|\\)/i, '%USERPROFILE%')
+  }
+  return path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+)(?=$|\/)/, '~')
 }
 
 const NON_RESUMABLE_PLATFORMS = new Set(['zcode', 'dsh'])

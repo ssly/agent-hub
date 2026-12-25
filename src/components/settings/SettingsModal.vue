@@ -410,6 +410,9 @@ async function persistMonitorLimit() {
   background: var(--sunken);
   border-radius: var(--radius-sm);
   white-space: nowrap;
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex: none;
 }
 

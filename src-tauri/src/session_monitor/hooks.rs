@@ -149,7 +149,7 @@ fn config_path(agent: AgentKind) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
     match agent {
         AgentKind::Codex => Ok(home.join(".codex").join("hooks.json")),
-        AgentKind::Claude => Ok(home.join(".claude").join("settings.json")),
+        AgentKind::Claude => Ok(crate::paths::primary_claude_config_dir().join("settings.json")),
         AgentKind::Cursor => Ok(home.join(".cursor").join("hooks.json")),
         // Grok merges every ~/.grok/hooks/*.json (always trusted, no trust
         // gate), so Agent Hub gets its own managed file instead of editing a
@@ -166,14 +166,22 @@ fn config_path(agent: AgentKind) -> Result<PathBuf, String> {
         AgentKind::Antigravity => Ok(home.join(".gemini").join("config").join("hooks.json")),
         // Official global scope (~/.kiro/hooks/) applies to Kiro IDE + CLI.
         // Dedicated managed file — never edit user/project hook files.
-        AgentKind::Kiro => Ok(home.join(".kiro").join("hooks").join("agent-hub.json")),
+        AgentKind::Kiro => Ok(crate::paths::kiro_home_dirs()
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| home.join(".kiro"))
+            .join("hooks")
+            .join("agent-hub.json")),
         AgentKind::Dsh => Ok(crate::session::dsh::dsh_home()
             .unwrap_or_else(|| home.join(".dsh"))
             .join("profiles")
             .join("web")
             .join("cordis.patch.yml")),
         // Display path only: the extension lives in a directory, not a file.
-        AgentKind::Pi => Ok(home.join(".pi/agent/extensions/agent-hub-pi-monitor.ts")),
+        AgentKind::Pi => Ok(crate::paths::join_relative(
+            home,
+            ".pi/agent/extensions/agent-hub-pi-monitor.ts",
+        )),
         AgentKind::Omp => Ok(home
             .join(".omp")
             .join("agent")
@@ -233,7 +241,7 @@ pub fn agent_presence_path(agent: AgentKind) -> Option<PathBuf> {
     let home = dirs::home_dir()?;
     Some(match agent {
         AgentKind::Codex => home.join(".codex"),
-        AgentKind::Claude => home.join(".claude"),
+        AgentKind::Claude => crate::paths::primary_claude_config_dir(),
         AgentKind::Cursor => home.join(".cursor"),
         AgentKind::Antigravity => home.join(".gemini").join("config"),
         AgentKind::Grok => home.join(".grok"),
@@ -241,7 +249,10 @@ pub fn agent_presence_path(agent: AgentKind) -> Option<PathBuf> {
         AgentKind::Qwen => home.join(".qwen"),
         AgentKind::ZCode => home.join(".zcode"),
         AgentKind::Workbuddy => home.join(".workbuddy"),
-        AgentKind::Kiro => home.join(".kiro"),
+        AgentKind::Kiro => crate::paths::kiro_home_dirs()
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| home.join(".kiro")),
         AgentKind::Dsh => crate::session::dsh::dsh_home().unwrap_or_else(|| home.join(".dsh")),
         AgentKind::Pi => home.join(".pi"),
         AgentKind::Omp => home.join(".omp"),
@@ -253,8 +264,14 @@ pub fn agent_presence_path(agent: AgentKind) -> Option<PathBuf> {
 /// unavailable home directory degrades to "available" so an environment
 /// failure never hides agents from the UI.
 pub fn agent_available(agent: AgentKind) -> bool {
+    let platform_id = match agent {
+        AgentKind::Claude => "claude-code",
+        AgentKind::Grok => "grok-build",
+        AgentKind::Kimi => "kimi-code",
+        _ => agent.as_str(),
+    };
     agent_presence_path(agent)
-        .map(|path| path.exists())
+        .map(|path| crate::platform::platform_exists(platform_id, &path))
         .unwrap_or(true)
 }
 

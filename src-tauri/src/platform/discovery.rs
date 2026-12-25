@@ -26,7 +26,7 @@ pub fn discover_platforms(config: &Config) -> Vec<Platform> {
             if let Some(ref enabled) = config.general.enabled_platforms {
                 enabled.contains(&d.id)
             } else {
-                d.presence_path.exists()
+                crate::platform::registry::platform_exists(&d.id, &d.presence_path)
             }
         })
         .map(|d| Platform {

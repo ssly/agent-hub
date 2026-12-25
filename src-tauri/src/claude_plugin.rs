@@ -166,15 +166,24 @@ fn claude_executable_candidates() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(PathBuf::from("claude"));
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push(PathBuf::from("claude.exe"));
+        candidates.push(PathBuf::from("claude.cmd"));
+    }
 
-    if let Some(home) = dirs::home_dir() {
+    for home in crate::paths::home_dir_candidates() {
+        #[cfg(target_os = "windows")]
+        {
+            candidates.push(join_relative(home.clone(), ".local/bin/claude.exe"));
+            candidates.push(join_relative(home.clone(), ".claude/local/claude.exe"));
+            candidates.push(join_relative(
+                home.clone(),
+                "AppData/Roaming/npm/claude.cmd",
+            ));
+        }
         candidates.push(join_relative(home.clone(), ".local/bin/claude"));
         candidates.push(join_relative(home.clone(), ".claude/local/claude"));
-        #[cfg(target_os = "windows")]
-        candidates.push(join_relative(
-            home.clone(),
-            "AppData/Roaming/npm/claude.cmd",
-        ));
     }
 
     #[cfg(target_os = "macos")]

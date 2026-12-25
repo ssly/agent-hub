@@ -212,6 +212,242 @@ pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR))
 }
 
+/// Push `candidate` into `list` if an equivalent path is not already present.
+/// Compares case-insensitively and ignores trailing separators on Windows.
+pub fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
+    #[cfg(target_os = "windows")]
+    {
+        let key = candidate
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let exists = list.iter().any(|existing| {
+            existing
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .eq_ignore_ascii_case(&key)
+        });
+        if !exists {
+            list.push(candidate);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !list.contains(&candidate) {
+            list.push(candidate);
+        }
+    }
+}
+
+/// Expand an environment-variable path string: trims whitespace/quotes, expands
+/// a leading `~`, and converts MSYS `/c/...` shapes when present.
+pub fn expand_env_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "~" {
+        return dirs::home_dir();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return dirs::home_dir().map(|h| join_relative(h, rest));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let normalized = normalize_windows_path_shape(trimmed);
+        return Some(PathBuf::from(normalized));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+/// Candidate user home directories in priority order.
+///
+/// On Windows, `dirs::home_dir()` queries Win32 `FOLDERID_Profile` and ignores
+/// `USERPROFILE` / `HOME` overrides (common under Git Bash, Scoop, or custom
+/// profiles). Checking `USERPROFILE` and `HOME` after `dirs::home_dir()` keeps
+/// standard profiles first while still finding agents that follow env vars.
+pub fn home_dir_candidates() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        push_unique_path(&mut homes, home);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for var in ["USERPROFILE", "HOME"] {
+            if let Ok(raw) = std::env::var(var) {
+                if let Some(path) = expand_env_path(&raw) {
+                    if path.is_absolute() {
+                        push_unique_path(&mut homes, path);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if homes.is_empty() {
+            if let Ok(raw) = std::env::var("HOME") {
+                if let Some(path) = expand_env_path(&raw) {
+                    push_unique_path(&mut homes, path);
+                }
+            }
+        }
+    }
+    homes
+}
+
+/// Candidate Claude Code config directories (`CLAUDE_CONFIG_DIR` entries first,
+/// then `<home>/.claude` for every candidate home directory).
+pub fn claude_config_dirs() -> Vec<PathBuf> {
+    let mut dirs_out = Vec::new();
+    if let Ok(raw) = std::env::var("CLAUDE_CONFIG_DIR") {
+        let entries: Vec<&str> = if cfg!(target_os = "windows") {
+            raw.split(';').collect()
+        } else {
+            vec![raw.as_str()]
+        };
+        for entry in entries {
+            if let Some(path) = expand_env_path(entry) {
+                push_unique_path(&mut dirs_out, path);
+            }
+        }
+    }
+    for home in home_dir_candidates() {
+        push_unique_path(&mut dirs_out, home.join(".claude"));
+    }
+    dirs_out
+}
+
+/// Primary Claude Code config directory for skills/hooks/MCP presence.
+/// Prefers the first existing candidate (respecting `CLAUDE_CONFIG_DIR` and
+/// Windows `USERPROFILE`/`HOME`), falling back to the first configured entry.
+pub fn primary_claude_config_dir() -> PathBuf {
+    let candidates = claude_config_dirs();
+    candidates
+        .iter()
+        .find(|p| p.exists())
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
+        .unwrap_or_else(|| home_dir().join(".claude"))
+}
+
+/// Candidate Kiro home directories (`KIRO_HOME` overrides first, then
+/// `<home>/.kiro` for every candidate home directory).
+pub fn kiro_home_dirs() -> Vec<PathBuf> {
+    let mut dirs_out = Vec::new();
+    if let Ok(raw) = std::env::var("KIRO_HOME") {
+        if let Some(path) = expand_env_path(&raw) {
+            let is_dot_kiro = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(".kiro"));
+            if is_dot_kiro {
+                push_unique_path(&mut dirs_out, path);
+            } else {
+                // Kiro CLI docs/binary treat KIRO_HOME as parent of `.kiro` in some
+                // paths and directly as the Kiro root in others; probe both.
+                push_unique_path(&mut dirs_out, path.join(".kiro"));
+                push_unique_path(&mut dirs_out, path);
+            }
+        }
+    }
+    for home in home_dir_candidates() {
+        push_unique_path(&mut dirs_out, home.join(".kiro"));
+    }
+    dirs_out
+}
+
+/// Format a home-relative path for UI display using platform-native conventions:
+/// `%USERPROFILE%\.claude` on Windows, `~/.claude` on macOS/Linux.
+pub fn format_user_dir_display(rel_from_home: &str) -> String {
+    let trimmed = rel_from_home.trim_matches(['/', '\\']);
+    #[cfg(target_os = "windows")]
+    {
+        if trimmed.is_empty() {
+            "%USERPROFILE%".to_string()
+        } else {
+            format!("%USERPROFILE%\\{}", trimmed.replace('/', "\\"))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if trimmed.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", trimmed.replace('\\', "/"))
+        }
+    }
+}
+
+/// Format a resolved agent directory for compact UI display, abbreviating
+/// standard home / AppData prefixes on Windows while keeping custom paths clear.
+pub fn format_resolved_dir_display(default_rel_from_home: &str, resolved: Option<&Path>) -> String {
+    let Some(resolved) = resolved else {
+        return format_user_dir_display(default_rel_from_home);
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let resolved_str = resolved.display().to_string();
+        for (env_name, env_val) in [
+            ("%LOCALAPPDATA%", std::env::var("LOCALAPPDATA").ok()),
+            ("%APPDATA%", std::env::var("APPDATA").ok()),
+            (
+                "%USERPROFILE%",
+                dirs::home_dir().map(|p| p.display().to_string()),
+            ),
+        ] {
+            if let Some(base) = env_val {
+                let base_clean = base.trim_end_matches(['\\', '/']);
+                if !base_clean.is_empty() {
+                    if resolved_str.eq_ignore_ascii_case(base_clean) {
+                        return env_name.to_string();
+                    }
+                    if resolved_str.len() > base_clean.len()
+                        && resolved_str[..base_clean.len()].eq_ignore_ascii_case(base_clean)
+                    {
+                        let rest = &resolved_str[base_clean.len()..];
+                        if rest.starts_with('\\') || rest.starts_with('/') {
+                            return format!("{env_name}{}", rest.replace('/', "\\"));
+                        }
+                    }
+                }
+            }
+        }
+        resolved_str
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            if let Ok(rel) = resolved.strip_prefix(&home) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                return if rel_str.is_empty() {
+                    "~".to_string()
+                } else {
+                    format!("~/{rel_str}")
+                };
+            }
+        }
+        let s = resolved.display().to_string();
+        if s.is_empty() {
+            format_user_dir_display(default_rel_from_home)
+        } else {
+            s
+        }
+    }
+}
+
 /// Replace the regular file `target` with `from`, atomically where the
 /// platform allows it.
 ///
@@ -550,5 +786,23 @@ mod tests {
         assert!(!link.exists());
         assert!(target.exists());
         assert_eq!(std::fs::read(target.join("file.txt")).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn expand_env_path_trims_quotes_and_expands_tilde() {
+        assert_eq!(expand_env_path("   "), None);
+        assert_eq!(expand_env_path("\"\""), None);
+        let expected = home_dir().join(".claude");
+        assert_eq!(expand_env_path(" \"~/.claude\" "), Some(expected.clone()));
+        assert_eq!(expand_env_path(r"~\.claude"), Some(expected));
+    }
+
+    #[test]
+    fn format_user_dir_display_uses_platform_convention() {
+        let formatted = format_user_dir_display(".claude");
+        #[cfg(target_os = "windows")]
+        assert_eq!(formatted, r"%USERPROFILE%\.claude");
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(formatted, "~/.claude");
     }
 }

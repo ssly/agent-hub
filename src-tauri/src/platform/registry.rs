@@ -14,7 +14,12 @@ pub struct PlatformDef {
 }
 
 pub fn builtin_platforms() -> Vec<PlatformDef> {
-    let home = dirs::home_dir().expect("no home directory");
+    let home = crate::paths::home_dir();
+    let claude_dir = crate::paths::primary_claude_config_dir();
+    let kiro_dir = crate::paths::kiro_home_dirs()
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| home.join(".kiro"));
     vec![
         PlatformDef {
             id: "codex".into(),
@@ -28,8 +33,8 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
             id: "claude-code".into(),
             display_name: "Claude Code".into(),
             description: "Anthropic Claude Code CLI agent skills".into(),
-            presence_path: home.join(".claude"),
-            skill_dir: join_relative(home.clone(), ".claude/skills"),
+            presence_path: claude_dir.clone(),
+            skill_dir: claude_dir.join("skills"),
         },
         PlatformDef {
             id: "cursor".into(),
@@ -84,8 +89,8 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
             id: "kiro".into(),
             display_name: "Kiro".into(),
             description: "Amazon Kiro IDE agent skills".into(),
-            presence_path: home.join(".kiro"),
-            skill_dir: join_relative(home.clone(), ".kiro/skills"),
+            presence_path: kiro_dir.clone(),
+            skill_dir: kiro_dir.join("skills"),
         },
         PlatformDef {
             id: "dsh".into(),
@@ -132,6 +137,12 @@ pub fn builtin_platforms() -> Vec<PlatformDef> {
 /// under the selected workspace. Claude Code, for example, maps
 /// `~/.claude/skills` to `<workspace>/.claude/skills`.
 pub fn workspace_skill_dir(platform_id: &str, workspace: &std::path::Path) -> Option<PathBuf> {
+    if platform_id == "claude-code" {
+        return Some(join_relative(workspace.to_path_buf(), ".claude/skills"));
+    }
+    if platform_id == "kiro" {
+        return Some(join_relative(workspace.to_path_buf(), ".kiro/skills"));
+    }
     // Antigravity's project-level skills live in `.agents/skills`, not in a
     // mirror of its global ~/.gemini/config/skills layout.
     if platform_id == "antigravity" {
@@ -167,59 +178,181 @@ pub struct SupportedAgentInfo {
     pub enabled: bool,
 }
 
+/// Default relative path and candidate presence paths on disk for a built-in
+/// platform. Shared by Settings detection, Plugins sidebar discovery, MCP
+/// discovery, and Session Monitor availability so every surface agrees.
+pub fn platform_presence_candidates(
+    platform_id: &str,
+    fallback_presence: &std::path::Path,
+) -> (&'static str, Vec<PathBuf>) {
+    let homes = crate::paths::home_dir_candidates();
+
+    let push_rel_for_all_homes = |rel: &str, out: &mut Vec<PathBuf>| {
+        for h in &homes {
+            crate::paths::push_unique_path(out, join_relative(h.clone(), rel));
+        }
+    };
+
+    match platform_id {
+        "codex" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".codex", &mut c);
+            push_rel_for_all_homes(".agents", &mut c);
+            (".codex", c)
+        }
+        "claude-code" => {
+            let mut c = crate::paths::claude_config_dirs();
+            for cfg in c.clone() {
+                crate::paths::push_unique_path(&mut c, cfg.join(".claude.json"));
+            }
+            push_rel_for_all_homes(".claude.json", &mut c);
+            (".claude", c)
+        }
+        "cursor" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".cursor", &mut c);
+            (".cursor", c)
+        }
+        "antigravity" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".gemini/config", &mut c);
+            push_rel_for_all_homes(".gemini", &mut c);
+            (".gemini", c)
+        }
+        "grok-build" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".grok", &mut c);
+            (".grok", c)
+        }
+        "kimi-code" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".kimi-code", &mut c);
+            (".kimi-code", c)
+        }
+        "qwen" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".qwen", &mut c);
+            (".qwen", c)
+        }
+        "zcode" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".zcode", &mut c);
+            (".zcode", c)
+        }
+        "workbuddy" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".workbuddy", &mut c);
+            push_rel_for_all_homes(".codebuddy", &mut c);
+            (".workbuddy", c)
+        }
+        "kiro" => {
+            let mut c = crate::paths::kiro_home_dirs();
+            if let Ok(db) = std::env::var("KIRO_CLI_DB_FILE") {
+                if let Some(p) = crate::paths::expand_env_path(&db) {
+                    crate::paths::push_unique_path(&mut c, p);
+                }
+            }
+            if let Ok(dir) = std::env::var("KIRO_CLI_DATA_PATH") {
+                if let Some(p) = crate::paths::expand_env_path(&dir) {
+                    crate::paths::push_unique_path(&mut c, p);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+                    let local = PathBuf::from(local);
+                    crate::paths::push_unique_path(&mut c, local.join("kiro-cli"));
+                    crate::paths::push_unique_path(&mut c, local.join("kiro"));
+                }
+                if let Some(local) = dirs::data_local_dir() {
+                    crate::paths::push_unique_path(&mut c, local.join("kiro-cli"));
+                }
+                if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+                    let roaming = PathBuf::from(roaming);
+                    crate::paths::push_unique_path(&mut c, roaming.join("kiro-cli"));
+                    crate::paths::push_unique_path(
+                        &mut c,
+                        join_relative(roaming, r"Kiro\User\globalStorage\kiro.kiroagent"),
+                    );
+                }
+                if let Some(roaming) = dirs::data_dir() {
+                    crate::paths::push_unique_path(
+                        &mut c,
+                        join_relative(roaming, r"Kiro\User\globalStorage\kiro.kiroagent"),
+                    );
+                }
+                push_rel_for_all_homes(".local/share/kiro-cli", &mut c);
+                push_rel_for_all_homes(".kiro-cli", &mut c);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                push_rel_for_all_homes("Library/Application Support/kiro-cli", &mut c);
+                push_rel_for_all_homes(
+                    "Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent",
+                    &mut c,
+                );
+            }
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            {
+                push_rel_for_all_homes(".local/share/kiro-cli", &mut c);
+                push_rel_for_all_homes(".config/Kiro/User/globalStorage/kiro.kiroagent", &mut c);
+            }
+            (".kiro", c)
+        }
+        "dsh" => {
+            let mut c = Vec::new();
+            if let Some(dh) = crate::session::dsh::dsh_home() {
+                crate::paths::push_unique_path(&mut c, dh);
+            }
+            push_rel_for_all_homes(".dsh", &mut c);
+            (".dsh", c)
+        }
+        "pi" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".pi", &mut c);
+            (".pi", c)
+        }
+        "omp" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".omp", &mut c);
+            (".omp", c)
+        }
+        "opencode" => {
+            let mut c = Vec::new();
+            push_rel_for_all_homes(".config/opencode", &mut c);
+            push_rel_for_all_homes(".local/share/opencode", &mut c);
+            (".config/opencode", c)
+        }
+        _ => ("", vec![fallback_presence.to_path_buf()]),
+    }
+}
+
+/// Whether a built-in (or custom) platform looks installed on this machine.
+pub fn platform_exists(platform_id: &str, fallback_presence: &std::path::Path) -> bool {
+    let (_, candidates) = platform_presence_candidates(platform_id, fallback_presence);
+    candidates.iter().any(|c| c.exists()) || fallback_presence.exists()
+}
+
 pub fn get_supported_agents(config: &crate::config::Config) -> Vec<SupportedAgentInfo> {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::paths::home_dir();
     let mut agents = Vec::new();
 
     let builtin = builtin_platforms();
     for p in builtin {
-        let (display_path, candidates) = match p.id.as_str() {
-            "codex" => ("~/.codex", vec![home.join(".codex"), home.join(".agents")]),
-            "claude-code" => ("~/.claude", vec![home.join(".claude"), home.join(".claude.json")]),
-            "cursor" => ("~/.cursor", vec![home.join(".cursor")]),
-            "antigravity" => (
-                "~/.gemini",
-                vec![
-                    join_relative(home.clone(), ".gemini/config"),
-                    home.join(".gemini"),
-                ],
-            ),
-            "grok-build" => ("~/.grok", vec![home.join(".grok")]),
-            "kimi-code" => ("~/.kimi-code", vec![home.join(".kimi-code")]),
-            "qwen" => ("~/.qwen", vec![home.join(".qwen")]),
-            "zcode" => ("~/.zcode", vec![home.join(".zcode")]),
-            "workbuddy" => (
-                "~/.workbuddy",
-                vec![home.join(".workbuddy"), home.join(".codebuddy")],
-            ),
-            "kiro" => ("~/.kiro", vec![home.join(".kiro")]),
-            "dsh" => {
-                let mut candidates = Vec::new();
-                if let Some(dh) = crate::session::dsh::dsh_home() {
-                    candidates.push(dh);
-                }
-                candidates.push(home.join(".dsh"));
-                ("~/.dsh", candidates)
-            }
-            "pi" => ("~/.pi", vec![home.join(".pi")]),
-            "omp" => ("~/.omp", vec![home.join(".omp")]),
-            "opencode" => (
-                "~/.config/opencode",
-                vec![
-                    home.join(".config").join("opencode"),
-                    home.join(".local").join("share").join("opencode"),
-                ],
-            ),
-            _ => ("~", vec![p.presence_path.clone()]),
-        };
+        let (default_rel, candidates) = platform_presence_candidates(&p.id, &p.presence_path);
 
         let existing_candidate = candidates.iter().find(|c| c.exists());
         let exists = existing_candidate.is_some();
-        let user_dir_resolved = existing_candidate
+        let resolved_path = existing_candidate
             .cloned()
-            .unwrap_or_else(|| candidates[0].clone())
-            .display()
-            .to_string();
+            .or_else(|| candidates.into_iter().next())
+            .unwrap_or_else(|| p.presence_path.clone());
+        let user_dir_resolved = resolved_path.display().to_string();
+        let user_dir_display = if exists {
+            crate::paths::format_resolved_dir_display(default_rel, Some(&resolved_path))
+        } else {
+            crate::paths::format_user_dir_display(default_rel)
+        };
 
         let enabled = if let Some(ref list) = config.general.enabled_platforms {
             list.contains(&p.id)
@@ -230,7 +363,7 @@ pub fn get_supported_agents(config: &crate::config::Config) -> Vec<SupportedAgen
         agents.push(SupportedAgentInfo {
             id: p.id,
             display_name: p.display_name,
-            user_dir_display: display_path.to_string(),
+            user_dir_display,
             user_dir_resolved,
             exists,
             enabled,
@@ -368,9 +501,27 @@ mod tests {
         // "shared" is omitted as it is the shared skill directory, not a configurable agent.
         assert_eq!(agents.len(), 14);
         assert_eq!(agents[0].id, "codex");
-        assert_eq!(agents[0].user_dir_display, "~/.codex");
         assert_eq!(agents[1].id, "claude-code");
-        assert_eq!(agents[1].user_dir_display, "~/.claude");
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                agents[0].user_dir_display.contains(".codex")
+                    || agents[0].user_dir_display.contains(".agents")
+            );
+            assert!(!agents[0].user_dir_display.starts_with("~/"));
+            assert!(!agents[1].user_dir_display.starts_with("~/"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(
+                agents[0].user_dir_display == "~/.codex"
+                    || agents[0].user_dir_display == "~/.agents"
+            );
+            assert!(
+                agents[1].user_dir_display == "~/.claude"
+                    || agents[1].user_dir_display == "~/.claude.json"
+            );
+        }
 
         // When enabled_platforms is None, enabled matches exists (e.g. codex enabled if ~/.codex exists)
         for agent in &agents {

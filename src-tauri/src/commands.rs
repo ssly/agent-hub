@@ -687,7 +687,8 @@ pub fn search_plugins(
     }
     for def in crate::mcp::builtin_mcp_platforms() {
         if enabled.as_ref().is_some_and(|ids| !ids.contains(&def.id))
-            || (workspace.is_none() && !def.presence_path.exists())
+            || (workspace.is_none()
+                && !crate::platform::platform_exists(&def.id, &def.presence_path))
         {
             continue;
         }
@@ -1092,7 +1093,8 @@ pub fn list_mcp_platforms(
                     return false;
                 }
             }
-            workspace.is_some() || def.presence_path.exists()
+            workspace.is_some()
+                || crate::platform::platform_exists(&def.id, &def.presence_path)
         })
         .map(|global_def| {
             let def = workspace

@@ -80,9 +80,8 @@ fn profiles_dir(agent_type: &str) -> Result<PathBuf, String> {
 
 /// Resolve the live config file path for a given agent type.
 fn agent_config_path(agent_type: &str) -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
     let path = match agent_type {
-        "claude-code" => join_relative(home, ".claude/settings.json"),
+        "claude-code" => crate::paths::primary_claude_config_dir().join("settings.json"),
         _ => return Err(format!("unknown_agent_type:{agent_type}")),
     };
     Ok(path)
@@ -1129,8 +1128,16 @@ struct ClaudeOauthAccount {
 /// Returns `None` when the file or the block is absent (never logged in via
 /// the official flow).
 fn read_claude_oauth_account() -> Option<ClaudeOauthAccount> {
-    let home = dirs::home_dir()?;
-    let content = std::fs::read_to_string(home.join(".claude.json")).ok()?;
+    let mut candidates = Vec::new();
+    for cfg in crate::paths::claude_config_dirs() {
+        crate::paths::push_unique_path(&mut candidates, cfg.join(".claude.json"));
+    }
+    for home in crate::paths::home_dir_candidates() {
+        crate::paths::push_unique_path(&mut candidates, home.join(".claude.json"));
+    }
+    let content = candidates
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())?;
     let val: serde_json::Value = serde_json::from_str(&content).ok()?;
     let account = val.get("oauthAccount")?;
     let non_empty = |key: &str| {
@@ -1147,15 +1154,9 @@ fn read_claude_oauth_account() -> Option<ClaudeOauthAccount> {
     })
 }
 
-/// The Claude Code config directory: `CLAUDE_CONFIG_DIR` or `~/.claude`.
+/// The Claude Code config directory: `CLAUDE_CONFIG_DIR` or `<home>/.claude`.
 fn claude_config_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
-    }
-    dirs::home_dir().map(|home| home.join(".claude"))
+    Some(crate::paths::primary_claude_config_dir())
 }
 
 /// Parse the credential JSON shared by the keychain item and

@@ -5,6 +5,7 @@ import { useSwitchStore } from '@/stores/switch'
 import { useToast } from '@/composables/useToast'
 import * as api from '@/lib/api'
 import type { UsageWindow } from '@/lib/api'
+import { isWindowsClient } from '@/lib/utils'
 import AppModal from '@/components/ui/AppModal.vue'
 import AccountUsagePanel, { type UsageWindowRow } from '@/components/switch/AccountUsagePanel.vue'
 import ListeningToggle from '@/components/switch/ListeningToggle.vue'
@@ -393,9 +394,10 @@ async function confirmDelete() {
 }
 
 const clearActivePath = computed(() => {
+  const win = isWindowsClient()
   switch (store.selectedAgent) {
-    case 'codex': return '~/.codex/auth.json'
-    case 'claude-code': return '~/.claude/settings.json'
+    case 'codex': return win ? '%USERPROFILE%\\.codex\\auth.json' : '~/.codex/auth.json'
+    case 'claude-code': return win ? '%USERPROFILE%\\.claude\\settings.json' : '~/.claude/settings.json'
     default: return ''
   }
 })

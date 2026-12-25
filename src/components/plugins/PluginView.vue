@@ -9,6 +9,7 @@ import { useMcpStore } from '@/stores/mcp'
 import { useClaudePluginsStore } from '@/stores/claude-plugins'
 import { useZCodePluginsStore } from '@/stores/zcode-plugins'
 import { useQwenPluginsStore } from '@/stores/qwen-plugins'
+import { shortenPath } from '@/lib/utils'
 import SkillListView from '@/components/skills/SkillListView.vue'
 import McpListView from '@/components/mcp/McpListView.vue'
 import ClaudePluginList from '@/components/plugins/ClaudePluginList.vue'
@@ -115,11 +116,6 @@ const totalMatchesAcrossAll = computed(() => {
   if (!pluginsStore.searchQuery) return 0
   return pluginsStore.searchResults.length
 })
-
-function shortenPath(path: string): string {
-  if (!path) return ''
-  return path.replace(/^(\/Users\/[^/]+|C:\\Users\\[^\\]+)/, '~')
-}
 
 async function copyPath(path: string) {
   if (!path) return

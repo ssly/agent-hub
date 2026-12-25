@@ -19,7 +19,17 @@ pub struct McpPlatformDef {
 }
 
 pub fn builtin_mcp_platforms() -> Vec<McpPlatformDef> {
-    let home = dirs::home_dir().expect("no home directory");
+    let home = crate::paths::home_dir();
+    let claude_dir = crate::paths::primary_claude_config_dir();
+    let claude_mcp_path = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
+        claude_dir.join(".claude.json")
+    } else {
+        home.join(".claude.json")
+    };
+    let kiro_dir = crate::paths::kiro_home_dirs()
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| home.join(".kiro"));
     vec![
         McpPlatformDef {
             id: "codex".into(),
@@ -32,8 +42,8 @@ pub fn builtin_mcp_platforms() -> Vec<McpPlatformDef> {
         McpPlatformDef {
             id: "claude-code".into(),
             display_name: "Claude Code".into(),
-            presence_path: home.join(".claude"),
-            config_path: home.join(".claude.json"),
+            presence_path: claude_dir,
+            config_path: claude_mcp_path,
             format: McpFormat::Json,
             mcp_key: "mcpServers".into(),
         },
@@ -97,8 +107,8 @@ pub fn builtin_mcp_platforms() -> Vec<McpPlatformDef> {
         McpPlatformDef {
             id: "kiro".into(),
             display_name: "Kiro".into(),
-            presence_path: home.join(".kiro"),
-            config_path: join_relative(home.clone(), ".kiro/settings/mcp.json"),
+            presence_path: kiro_dir.clone(),
+            config_path: join_relative(kiro_dir, "settings/mcp.json"),
             format: McpFormat::Json,
             mcp_key: "mcpServers".into(),
         },

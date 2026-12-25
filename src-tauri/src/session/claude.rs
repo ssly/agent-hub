@@ -6,7 +6,6 @@ use std::time::UNIX_EPOCH;
 use chrono::DateTime;
 use serde_json::Value;
 
-use crate::paths::join_relative;
 use crate::session::models::{
     push_pending_thinking, split_injected_context, take_pending_thinking, SessionMessage,
     SessionSummary,
@@ -529,14 +528,8 @@ fn find_session_file_in_projects_dir(
 
 fn claude_projects_dirs() -> Result<Vec<PathBuf>, String> {
     let mut dirs = Vec::new();
-    if let Some(custom) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        dirs.push(PathBuf::from(custom).join("projects"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        let default = join_relative(home, ".claude/projects");
-        if !dirs.contains(&default) {
-            dirs.push(default);
-        }
+    for cfg in crate::paths::claude_config_dirs() {
+        crate::paths::push_unique_path(&mut dirs, cfg.join("projects"));
     }
     if dirs.is_empty() {
         return Err("Unable to resolve HOME directory".to_string());
@@ -674,11 +667,14 @@ fn delete_claude_session_in_projects_dir(
 }
 
 fn claude_ignored_project_prefixes() -> Result<Vec<String>, String> {
-    let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
-    let claude_mem = home.join(".claude-mem");
-    Ok(vec![encode_claude_project_dir_name(
-        claude_mem.to_string_lossy().as_ref(),
-    )])
+    let homes = crate::paths::home_dir_candidates();
+    if homes.is_empty() {
+        return Err("Unable to resolve HOME directory".to_string());
+    }
+    Ok(homes
+        .into_iter()
+        .map(|home| encode_claude_project_dir_name(home.join(".claude-mem").to_string_lossy().as_ref()))
+        .collect())
 }
 
 fn encode_claude_project_dir_name(path: &str) -> String {

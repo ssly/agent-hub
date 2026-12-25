@@ -8,17 +8,39 @@ use base64::Engine as _;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
-use crate::paths::join_relative;
-use crate::session::models::{SessionMessage, SessionSummary};
+use crate::paths::{join_relative, push_unique_path};
+use crate::session::models::{
+    push_pending_thinking, take_pending_thinking, SessionMessage, SessionSummary,
+};
 
 const PLATFORM_ID: &str = "kiro";
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 struct KiroSources {
-    sessions_root: PathBuf,
+    sessions_roots: Vec<PathBuf>,
     sqlite_paths: Vec<PathBuf>,
     ide_roots: Vec<PathBuf>,
+}
+
+struct KiroDbHandle {
+    conn: Connection,
+    temp_files: Vec<PathBuf>,
+}
+
+impl std::ops::Deref for KiroDbHandle {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl Drop for KiroDbHandle {
+    fn drop(&mut self) {
+        for file in &self.temp_files {
+            let _ = fs::remove_file(file);
+        }
+    }
 }
 
 pub fn count_kiro_sessions() -> Result<usize, String> {
@@ -69,8 +91,10 @@ fn collect_kiro_sessions() -> Result<Vec<SessionSummary>, String> {
 fn collect_kiro_sessions_in_sources(sources: &KiroSources) -> Result<Vec<SessionSummary>, String> {
     let mut by_id: HashMap<String, SessionSummary> = HashMap::new();
 
-    for summary in collect_kiro_sessions_in_roots(&sources.sessions_root)? {
-        upsert_session(&mut by_id, summary);
+    for sessions_root in &sources.sessions_roots {
+        for summary in collect_kiro_sessions_in_roots(sessions_root)? {
+            upsert_session(&mut by_id, summary);
+        }
     }
 
     for ide_root in &sources.ide_roots {
@@ -126,10 +150,15 @@ fn collect_legacy_cli_sessions(root: &Path) -> Result<Vec<SessionSummary>, Strin
     }
 
     let mut sessions = Vec::new();
-    let entries = fs::read_dir(root).map_err(|err| err.to_string())?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() || !has_ext_ignore_case(&path, "json") {
+    let mut seen_stems = std::collections::HashSet::new();
+    let entries: Vec<PathBuf> = fs::read_dir(root)
+        .map_err(|err| err.to_string())?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+
+    for path in &entries {
+        if !path.is_file() || !has_ext_ignore_case(path, "json") {
             continue;
         }
 
@@ -142,14 +171,47 @@ fn collect_legacy_cli_sessions(root: &Path) -> Result<Vec<SessionSummary>, Strin
             continue;
         }
 
-        let fallback_updated_at = file_modified_ms(&path);
-        let Some(value) = read_json_file(&path) else {
+        let fallback_updated_at = file_modified_ms(path);
+        let Some(value) = read_json_file(path) else {
             continue;
         };
 
         if let Some(summary) = parse_kiro_summary(&value, &fallback_id, fallback_updated_at) {
+            seen_stems.insert(fallback_id.to_ascii_lowercase());
+            seen_stems.insert(summary.id.to_ascii_lowercase());
             sessions.push(summary);
         }
+    }
+
+    // Fallback: include standalone `.jsonl` transcripts in `sessions/cli/` even if
+    // the companion `.json` metadata file is missing or unreadable.
+    for path in &entries {
+        if !path.is_file() || !has_ext_ignore_case(path, "jsonl") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if stem.is_empty() || seen_stems.contains(&stem.to_ascii_lowercase()) {
+            continue;
+        }
+        let updated_at = file_modified_ms(path);
+        let title = first_user_title_in_jsonl(path).unwrap_or_else(|| stem.clone());
+        sessions.push(SessionSummary {
+            id: stem,
+            title,
+            project_path: String::new(),
+            model: None,
+            started_at: updated_at,
+            updated_at,
+            message_count: None,
+            tokens_used: None,
+            platform_id: PLATFORM_ID.to_string(),
+            source: Some("terminal".to_string()),
+        });
     }
 
     Ok(sessions)
@@ -250,7 +312,9 @@ fn parse_v3_session_dir(session_dir: &Path, source: &str) -> Option<SessionSumma
     let updated_at = parse_value_timestamp_ms(
         meta_value
             .get("updated_at")
-            .or_else(|| meta_value.get("updatedAt")),
+            .or_else(|| meta_value.get("updatedAt"))
+            .or_else(|| meta_value.get("lastModifiedAt"))
+            .or_else(|| meta_value.get("last_modified_at")),
     )
     .unwrap_or(fallback_updated_at);
 
@@ -548,7 +612,7 @@ fn build_structured_summary(
     }
 }
 
-fn open_kiro_db_readonly(path: &Path) -> Option<Connection> {
+fn open_kiro_db_readonly(path: &Path) -> Option<KiroDbHandle> {
     if let Ok(conn) = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -558,21 +622,83 @@ fn open_kiro_db_readonly(path: &Path) -> Option<Connection> {
             .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
             .is_ok()
         {
-            return Some(conn);
+            return Some(KiroDbHandle {
+                conn,
+                temp_files: Vec::new(),
+            });
         }
     }
     // Windows kiro-cli may hold an active lock on data.sqlite3; immutable URI
     // reads a consistent snapshot without creating -shm/-wal files.
     let uri = sqlite_immutable_uri(path);
-    let conn = Connection::open_with_flags(
+    if let Ok(conn) = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
+        if conn
+            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
+            .is_ok()
+        {
+            return Some(KiroDbHandle {
+                conn,
+                temp_files: Vec::new(),
+            });
+        }
+    }
+    // Fallback for Windows sharing violations when kiro-cli 3.10+ holds an
+    // active lock on data.sqlite3: copy the DB (plus optional WAL/SHM) to a
+    // unique temp file and read from the copy.
+    let temp_base = std::env::temp_dir().join(format!(
+        "ah_kiro_sess_{}.sqlite3",
+        uuid::Uuid::new_v4()
+    ));
+    if fs::copy(path, &temp_base).is_err() {
+        return None;
+    }
+    let mut temp_files = vec![temp_base.clone()];
+    for suffix in ["-wal", "-shm"] {
+        let mut src_os = path.as_os_str().to_os_string();
+        src_os.push(suffix);
+        let src_side = PathBuf::from(src_os);
+        if src_side.is_file() {
+            let mut dst_os = temp_base.as_os_str().to_os_string();
+            dst_os.push(suffix);
+            let dst_side = PathBuf::from(dst_os);
+            if fs::copy(&src_side, &dst_side).is_ok() {
+                temp_files.push(dst_side);
+            }
+        }
+    }
+    let opened = Connection::open_with_flags(
+        &temp_base,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .ok()?;
-    let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
-    Some(conn)
+    .ok()
+    .or_else(|| {
+        Connection::open_with_flags(
+            sqlite_immutable_uri(&temp_base),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()
+    });
+    if let Some(conn) = opened {
+        let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
+        if conn
+            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
+            .is_ok()
+        {
+            return Some(KiroDbHandle { conn, temp_files });
+        }
+    }
+    for f in temp_files {
+        let _ = fs::remove_file(f);
+    }
+    None
 }
 
 fn sqlite_immutable_uri(path: &Path) -> String {
@@ -634,10 +760,14 @@ fn extract_project_path(value: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .or_else(|| {
-            value
-                .get("workspacePaths")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find_map(Value::as_str))
+            ["workspacePaths", "rootPaths"]
+                .iter()
+                .find_map(|key| {
+                    value
+                        .get(*key)
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.iter().find_map(Value::as_str))
+                })
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
@@ -923,10 +1053,12 @@ fn find_ide_session(ide_root: &Path, session_id: &str) -> Option<IdeSessionArtif
 fn delete_kiro_session_in_sources(sources: &KiroSources, session_id: &str) -> Result<(), String> {
     let mut deleted = false;
 
-    if sources.sessions_root.exists()
-        && delete_kiro_session_in_roots(&sources.sessions_root, session_id).is_ok()
-    {
-        deleted = true;
+    for sessions_root in &sources.sessions_roots {
+        if sessions_root.exists()
+            && delete_kiro_session_in_roots(sessions_root, session_id).is_ok()
+        {
+            deleted = true;
+        }
     }
 
     for ide_root in &sources.ide_roots {
@@ -1157,8 +1289,10 @@ fn visit_messages_in_sources(
     session_id: &str,
     emit: &mut super::jsonl::Visitor<'_>,
 ) -> Result<(), String> {
-    if let Ok(path) = find_kiro_session_jsonl_in(&sources.sessions_root, session_id) {
-        return visit_file(&path, emit);
+    for sessions_root in &sources.sessions_roots {
+        if let Ok(path) = find_kiro_session_jsonl_in(sessions_root, session_id) {
+            return visit_file(&path, emit);
+        }
     }
 
     for ide_root in &sources.ide_roots {
@@ -1350,13 +1484,24 @@ fn push_turn_or_message(item: &Value, ts_hint: Option<i64>, out: &mut Vec<Sessio
         out.push(msg);
         return;
     }
-    if let Some(prompt) = item.get("Prompt") {
+    if let Some(inner_msg) = item.get("message") {
+        if let Some(mut msg) = parse_kiro_message_line(inner_msg) {
+            if msg.timestamp == 0 {
+                if let Some(ts) = ts_hint {
+                    msg.timestamp = ts;
+                }
+            }
+            out.push(msg);
+            return;
+        }
+    }
+    if let Some(prompt) = item.get("Prompt").or_else(|| item.get("CancelledToolUses")) {
         if let Some((text, thinking)) = extract_kiro_any_content(prompt) {
             out.push(
                 SessionMessage::new("user", text, ts_hint.unwrap_or(0)).with_thinking(thinking),
             );
         }
-    } else if let Some(resp) = item.get("Response") {
+    } else if let Some(resp) = item.get("Response").or_else(|| item.get("ToolUse")) {
         if let Some((text, thinking)) = extract_kiro_any_content(resp) {
             out.push(
                 SessionMessage::new("assistant", text, ts_hint.unwrap_or(0))
@@ -1371,11 +1516,12 @@ fn extract_kiro_any_content(val: &Value) -> Option<(String, Option<String>)> {
         let trimmed = s.trim();
         return (!trimmed.is_empty()).then(|| (trimmed.to_string(), None));
     }
-    if let Some(inner) = val.get("Prompt") {
-        return extract_kiro_any_content(inner);
-    }
-    if let Some(inner) = val.get("Response") {
-        return extract_kiro_any_content(inner);
+    for key in ["Prompt", "Response", "ToolUse", "CancelledToolUses"] {
+        if let Some(inner) = val.get(key) {
+            if let Some(res) = extract_kiro_any_content(inner) {
+                return Some(res);
+            }
+        }
     }
     if let Some(prompt_text) = val.get("prompt").and_then(Value::as_str) {
         let trimmed = prompt_text.trim();
@@ -1409,11 +1555,147 @@ fn extract_kiro_any_content(val: &Value) -> Option<(String, Option<String>)> {
     None
 }
 
+/// Stream a Kiro JSONL transcript while coalescing thinking-only assistant
+/// records (such as Kiro v3 `operationType: "Reasoning"`) onto the next
+/// visible assistant reply, matching the Claude Code adapter's behavior.
 fn visit_file(path: &Path, emit: &mut super::jsonl::Visitor<'_>) -> Result<(), String> {
-    super::jsonl::visit(path, parse_kiro_message_line, emit)
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut pending_thinking = String::new();
+    let mut pending_ts = 0i64;
+
+    loop {
+        buf.clear();
+        let read = reader.read_until(b'\n', &mut buf).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        let raw_line = String::from_utf8_lossy(&buf);
+        let line = super::jsonl::strip_bom(raw_line.trim_end_matches(['\r', '\n']));
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(message) = parse_kiro_message_line(&value) else {
+            continue;
+        };
+
+        if message.role == "assistant" && message.content.trim().is_empty() {
+            if let Some(thinking) = message.thinking.as_deref() {
+                if pending_thinking.is_empty() {
+                    pending_ts = message.timestamp;
+                }
+                push_pending_thinking(&mut pending_thinking, thinking);
+            }
+            continue;
+        }
+        if message.role == "assistant" {
+            let mut merged = message;
+            if let Some(pending_text) = take_pending_thinking(&mut pending_thinking) {
+                merged.thinking = Some(match merged.thinking.take() {
+                    Some(existing) => format!("{pending_text}\n{existing}"),
+                    None => pending_text,
+                });
+            }
+            if emit(merged)? {
+                return Ok(());
+            }
+            continue;
+        }
+        if let Some(thinking) = take_pending_thinking(&mut pending_thinking) {
+            if emit(SessionMessage::new("assistant", "", pending_ts).with_thinking(Some(thinking)))?
+            {
+                return Ok(());
+            }
+        }
+        if emit(message)? {
+            return Ok(());
+        }
+    }
+
+    if let Some(thinking) = take_pending_thinking(&mut pending_thinking) {
+        let _ = emit(
+            SessionMessage::new("assistant", "", pending_ts).with_thinking(Some(thinking)),
+        )?;
+    }
+    Ok(())
+}
+
+fn parse_kiro_payload_event(value: &Value, payload: &Value) -> Option<SessionMessage> {
+    let kind = payload
+        .get("type")
+        .or_else(|| payload.get("role"))
+        .and_then(Value::as_str)?;
+    let timestamp = parse_value_timestamp_ms(
+        value
+            .get("timestamp")
+            .or_else(|| payload.get("timestamp"))
+            .or_else(|| value.get("created_at"))
+            .or_else(|| value.get("createdAt"))
+            .or_else(|| payload.get("created_at"))
+            .or_else(|| payload.get("createdAt")),
+    )
+    .unwrap_or(0);
+
+    match kind {
+        "user" | "human" | "Prompt" => {
+            // Skip synthetic context injections written by the Kiro v3 engine.
+            if payload.get("syntheticUserMessageReason").is_some() {
+                return None;
+            }
+            let content_val = payload
+                .get("content")
+                .or_else(|| payload.get("message").and_then(|m| m.get("content")))
+                .or_else(|| payload.get("text"))?;
+            let (content, thinking) = extract_v3_text_and_thinking(content_val)
+                .or_else(|| extract_kiro_any_content(content_val))?;
+            Some(SessionMessage::new("user", content, timestamp).with_thinking(thinking))
+        }
+        "assistant" | "model" | "Response" | "AssistantMessage" => {
+            let op_type = payload
+                .get("operationType")
+                .or_else(|| payload.get("operation_type"))
+                .and_then(Value::as_str);
+            if matches!(op_type, Some("Summary")) {
+                return None;
+            }
+            let content_val = payload
+                .get("content")
+                .or_else(|| payload.get("message").and_then(|m| m.get("content")))
+                .or_else(|| payload.get("text"))?;
+            let (text, nested_thinking) = extract_v3_text_and_thinking(content_val)
+                .or_else(|| extract_kiro_any_content(content_val))?;
+
+            if matches!(op_type, Some("Reasoning")) {
+                let thought = if !text.is_empty() {
+                    text
+                } else {
+                    nested_thinking.unwrap_or_default()
+                };
+                let trimmed = thought.trim();
+                // Kiro v3 writes `"..."` as a placeholder when reasoning was not retained.
+                if trimmed.is_empty() || trimmed == "..." {
+                    return None;
+                }
+                return Some(
+                    SessionMessage::new("assistant", "", timestamp)
+                        .with_thinking(Some(trimmed.to_string())),
+                );
+            }
+
+            Some(SessionMessage::new("assistant", text, timestamp).with_thinking(nested_thinking))
+        }
+        _ => None,
+    }
 }
 
 fn parse_kiro_message_line(value: &Value) -> Option<SessionMessage> {
+    // Kiro CLI v3 & IDE 1.x event-sourced messages.jsonl:
+    // { id, timestamp, payload: { type: "user" | "assistant", content, operationType: "Say" | "Reasoning", ... } }
+    if let Some(payload) = value.get("payload").filter(|v| v.is_object()) {
+        return parse_kiro_payload_event(value, payload);
+    }
+
     // Legacy v2 CLI format: {kind: "Prompt" | "AssistantMessage" | "Response", data: {content, meta: {timestamp}}}
     if let Some(kind) = value.get("kind").and_then(|v| v.as_str()) {
         let role = match kind {
@@ -1436,7 +1718,7 @@ fn parse_kiro_message_line(value: &Value) -> Option<SessionMessage> {
         return Some(SessionMessage::new(role, content, timestamp).with_thinking(thinking));
     }
 
-    // Kiro CLI v3 messages.jsonl / IDE JSON: {role | type: "user" | "assistant", content | message.content, timestamp}
+    // Flat v3 messages.jsonl / IDE JSON: {role | type: "user" | "assistant", content | message.content, timestamp}
     let role_raw = value
         .get("role")
         .or_else(|| value.get("type"))
@@ -1590,31 +1872,52 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(super::jsonl::strip_bom(&raw)).ok()
 }
 
-fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
-    if !list.contains(&candidate) {
-        list.push(candidate);
-    }
-}
-
 fn kiro_sources() -> Result<KiroSources, String> {
-    let home = dirs::home_dir().ok_or_else(|| "Unable to resolve HOME directory".to_string())?;
-    let sessions_root = join_relative(home.clone(), ".kiro/sessions");
+    let homes = crate::paths::home_dir_candidates();
+    if homes.is_empty() {
+        return Err("Unable to resolve HOME directory".to_string());
+    }
+
+    let mut sessions_roots = Vec::new();
+    for kiro_home in crate::paths::kiro_home_dirs() {
+        push_unique_path(&mut sessions_roots, kiro_home.join("sessions"));
+    }
 
     let mut sqlite_paths = Vec::new();
     let mut ide_roots = Vec::new();
 
+    if let Ok(db_file) = std::env::var("KIRO_CLI_DB_FILE") {
+        if let Some(p) = crate::paths::expand_env_path(&db_file) {
+            push_unique_path(&mut sqlite_paths, p);
+        }
+    }
+    if let Ok(data_dir) = std::env::var("KIRO_CLI_DATA_PATH") {
+        if let Some(p) = crate::paths::expand_env_path(&data_dir) {
+            push_unique_path(&mut sqlite_paths, p.join("data.sqlite3"));
+        }
+    }
+
     #[cfg(target_os = "windows")]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let local = PathBuf::from(local);
             push_unique_path(
                 &mut sqlite_paths,
-                join_relative(PathBuf::from(local), r"kiro-cli\data.sqlite3"),
+                join_relative(local.clone(), r"kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(local, r"kiro\data.sqlite3"),
             );
         }
         if let Some(local) = dirs::data_local_dir() {
             push_unique_path(
                 &mut sqlite_paths,
-                join_relative(local, r"kiro-cli\data.sqlite3"),
+                join_relative(local.clone(), r"kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(local, r"kiro\data.sqlite3"),
             );
         }
         if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
@@ -1624,48 +1927,84 @@ fn kiro_sources() -> Result<KiroSources, String> {
                 join_relative(roaming.clone(), r"kiro-cli\data.sqlite3"),
             );
             push_unique_path(
+                &mut sqlite_paths,
+                join_relative(roaming.clone(), r"kiro\data.sqlite3"),
+            );
+            push_unique_path(
                 &mut ide_roots,
                 join_relative(roaming, r"Kiro\User\globalStorage\kiro.kiroagent"),
             );
         }
         if let Some(roaming) = dirs::data_dir() {
             push_unique_path(
+                &mut sqlite_paths,
+                join_relative(roaming.clone(), r"kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
                 &mut ide_roots,
                 join_relative(roaming, r"Kiro\User\globalStorage\kiro.kiroagent"),
+            );
+        }
+        for home in &homes {
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), r"AppData\Local\kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), r"AppData\Roaming\kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), r".local\share\kiro-cli\data.sqlite3"),
+            );
+            push_unique_path(
+                &mut ide_roots,
+                join_relative(
+                    home.clone(),
+                    r"AppData\Roaming\Kiro\User\globalStorage\kiro.kiroagent",
+                ),
             );
         }
     }
 
     #[cfg(target_os = "macos")]
     {
-        push_unique_path(
-            &mut sqlite_paths,
-            join_relative(
-                home.clone(),
-                "Library/Application Support/kiro-cli/data.sqlite3",
-            ),
-        );
-        push_unique_path(
-            &mut ide_roots,
-            join_relative(
-                home.clone(),
-                "Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent",
-            ),
-        );
+        for home in &homes {
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(
+                    home.clone(),
+                    "Library/Application Support/kiro-cli/data.sqlite3",
+                ),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), "Library/Application Support/kiro/data.sqlite3"),
+            );
+            push_unique_path(
+                &mut ide_roots,
+                join_relative(
+                    home.clone(),
+                    "Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent",
+                ),
+            );
+        }
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         if let Some(xdg_data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            let xdg_data = PathBuf::from(xdg_data);
             push_unique_path(
                 &mut sqlite_paths,
-                join_relative(PathBuf::from(xdg_data), "kiro-cli/data.sqlite3"),
+                join_relative(xdg_data.clone(), "kiro-cli/data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(xdg_data, "kiro/data.sqlite3"),
             );
         }
-        push_unique_path(
-            &mut sqlite_paths,
-            join_relative(home.clone(), ".local/share/kiro-cli/data.sqlite3"),
-        );
         if let Some(xdg_cfg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             push_unique_path(
                 &mut ide_roots,
@@ -1675,19 +2014,34 @@ fn kiro_sources() -> Result<KiroSources, String> {
                 ),
             );
         }
-        push_unique_path(
-            &mut ide_roots,
-            join_relative(
-                home.clone(),
-                ".config/Kiro/User/globalStorage/kiro.kiroagent",
-            ),
-        );
+        for home in &homes {
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), ".local/share/kiro-cli/data.sqlite3"),
+            );
+            push_unique_path(
+                &mut sqlite_paths,
+                join_relative(home.clone(), ".local/share/kiro/data.sqlite3"),
+            );
+            push_unique_path(
+                &mut ide_roots,
+                join_relative(
+                    home.clone(),
+                    ".config/Kiro/User/globalStorage/kiro.kiroagent",
+                ),
+            );
+        }
     }
 
-    push_unique_path(&mut sqlite_paths, join_relative(home, ".kiro/data.sqlite3"));
+    for kiro_home in crate::paths::kiro_home_dirs() {
+        push_unique_path(&mut sqlite_paths, kiro_home.join("data.sqlite3"));
+    }
+    for home in &homes {
+        push_unique_path(&mut sqlite_paths, join_relative(home.clone(), ".kiro-cli/data.sqlite3"));
+    }
 
     Ok(KiroSources {
-        sessions_root,
+        sessions_roots,
         sqlite_paths,
         ide_roots,
     })
@@ -2000,7 +2354,7 @@ mod tests {
         drop(conn);
 
         let sources = KiroSources {
-            sessions_root: dir.path().join("missing-sessions"),
+            sessions_roots: vec![dir.path().join("missing-sessions")],
             sqlite_paths: vec![db_path.clone()],
             ide_roots: vec![],
         };
@@ -2065,7 +2419,7 @@ mod tests {
         .unwrap();
 
         let sources = KiroSources {
-            sessions_root: dir.path().join("missing-sessions"),
+            sessions_roots: vec![dir.path().join("missing-sessions")],
             sqlite_paths: vec![],
             ide_roots: vec![dir.path().to_path_buf()],
         };
@@ -2087,6 +2441,108 @@ mod tests {
 
         delete_kiro_session_in_sources(&sources, "ide-chat-1").unwrap();
         assert!(collect_kiro_sessions_in_sources(&sources).unwrap().is_empty());
+    }
+
+    #[test]
+    fn v3_payload_envelope_messages_coalesce_reasoning_and_filter_bookkeeping() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let sess_dir = root.path().join("ab12cd34").join("sess_v3-payload-1");
+        fs::create_dir_all(&sess_dir).unwrap();
+        fs::write(
+            sess_dir.join("session.json"),
+            json!({
+                "schemaVersion": "1.0.0",
+                "id": "sess_v3-payload-1",
+                "workspacePaths": [r"D:\work\demo"],
+                "modelId": "claude-sonnet-4.5",
+                "createdAt": "2026-12-20T09:00:00Z",
+                "lastModifiedAt": "2026-12-20T09:05:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lines = [
+            json!({"id": "e1", "timestamp": "2026-12-20T09:00:01Z", "payload": {"type": "user", "content": "排查 Windows 路径问题"}}),
+            json!({"id": "e2", "timestamp": "2026-12-20T09:00:02Z", "payload": {"type": "turn_start", "executionId": "ex-1"}}),
+            json!({"id": "e3", "timestamp": "2026-12-20T09:00:03Z", "payload": {"type": "user", "content": "injected note", "syntheticUserMessageReason": "steering"}}),
+            json!({"id": "e4", "timestamp": "2026-12-20T09:00:04Z", "payload": {"type": "assistant", "operationType": "Reasoning", "content": "..."}}),
+            json!({"id": "e5", "timestamp": "2026-12-20T09:00:05Z", "payload": {"type": "assistant", "operationType": "Reasoning", "content": "先检查 kiro.rs 解析逻辑"}}),
+            json!({"id": "e6", "timestamp": "2026-12-20T09:00:06Z", "payload": {"type": "tool_call", "toolCallId": "tc1", "name": "fs_read"}}),
+            json!({"id": "e7", "timestamp": "2026-12-20T09:00:07Z", "payload": {"type": "assistant", "operationType": "Summary", "content": "compaction summary"}}),
+            json!({"id": "e8", "timestamp": "2026-12-20T09:00:08Z", "payload": {"type": "assistant", "operationType": "Say", "content": "已定位到 payload 未解包的问题。"}}),
+            json!({"id": "e9", "timestamp": "2026-12-20T09:00:09Z", "payload": {"type": "turn_end", "executionId": "ex-1"}}),
+        ];
+        let body = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        fs::write(sess_dir.join("messages.jsonl"), format!("{body}\r\n")).unwrap();
+
+        let sessions = collect_kiro_sessions_in_roots(root.path()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "sess_v3-payload-1");
+        assert_eq!(sessions[0].title, "排查 Windows 路径问题");
+        assert_eq!(sessions[0].project_path, r"D:\work\demo");
+        assert_eq!(sessions[0].model.as_deref(), Some("claude-sonnet-4.5"));
+        assert!(sessions[0].updated_at > sessions[0].started_at);
+
+        let jsonl = find_kiro_session_jsonl_in(root.path(), "sess_v3-payload-1").unwrap();
+        let msgs = read_kiro_messages_from_jsonl(&jsonl, 0, 10).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].content, "排查 Windows 路径问题");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].content, "已定位到 payload 未解包的问题。");
+        assert_eq!(msgs[1].thinking.as_deref(), Some("先检查 kiro.rs 解析逻辑"));
+    }
+
+    #[test]
+    fn sqlite_tool_use_and_cancelled_tool_uses_extract_text() {
+        let val = json!({
+            "conversation_id": "conv-tool-1",
+            "history": [
+                {
+                    "user": {"content": {"Prompt": {"prompt": "run tests"}}},
+                    "assistant": {"ToolUse": {"message_id": "m1", "content": "Running cargo test now.", "tool_uses": [{"id": "t1", "name": "execute_bash"}]}}
+                },
+                {
+                    "user": {"content": {"CancelledToolUses": {"prompt": "stop, run only kiro tests", "tool_use_results": []}}},
+                    "assistant": {"Response": {"content": "Running only kiro tests."}}
+                }
+            ]
+        });
+        let msgs = parse_kiro_history_messages(&val);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].content, "run tests");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].content, "Running cargo test now.");
+        assert_eq!(msgs[2].role, "user");
+        assert_eq!(msgs[2].content, "stop, run only kiro tests");
+        assert_eq!(msgs[3].role, "assistant");
+        assert_eq!(msgs[3].content, "Running only kiro tests.");
+    }
+
+    #[test]
+    fn legacy_cli_standalone_jsonl_without_json_header_is_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let cli_dir = root.path().join("cli");
+        fs::create_dir_all(&cli_dir).unwrap();
+        fs::write(
+            cli_dir.join("solo-session.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"kind": "Prompt", "data": {"content": [{"kind": "text", "data": "standalone prompt"}]}}),
+                json!({"kind": "AssistantMessage", "data": {"content": [{"kind": "text", "data": "standalone reply"}]}}),
+            ),
+        )
+        .unwrap();
+
+        let sessions = collect_kiro_sessions_in_roots(root.path()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "solo-session");
+        assert_eq!(sessions[0].title, "standalone prompt");
     }
 
     #[test]
