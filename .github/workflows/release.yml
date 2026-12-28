@@ -3,99 +3,191 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v0.33.5)"
+        type: string
+        required: true
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
+      targets:
+        description: "Which platform jobs to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos-only
+          - windows-only
 
 jobs:
-  release:
+  build-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets != 'windows-only' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    timeout-minutes: 60
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: windows-latest
-
-    runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
         with:
-          node-version: 20
+          ref: ${{ inputs.tag || github.ref_name }}
 
-      - run: npm install
-      - run: npm run version -- ${{ github.ref_name }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - run: npm ci
+      - run: npm run version -- ${{ inputs.tag || github.ref_name }}
       - run: npm run build
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: Test Windows background process behavior
-        if: matrix.platform == 'windows-latest'
-        run: cargo test --manifest-path src-tauri/Cargo.toml claude_plugin::tests
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Read release notes from tag annotation
         shell: bash
         run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
           git fetch --tags --force --quiet
           {
             echo "RELEASE_BODY<<__EOF__"
-            git tag -l --format='%(contents)' "${{ github.ref_name }}"
+            git tag -l --format='%(contents)' "$TAG"
             echo "__EOF__"
           } >> "$GITHUB_ENV"
 
-      # releaseDraft: matrix jobs publish into a DRAFT release so
-      # releases/latest keeps serving the previous version until the publish
-      # job flips it — checking for updates mid-build can no longer hit a
-      # half-uploaded latest.json.
-      - uses: tauri-apps/tauri-action@v0
-        id: tauri
+      # releaseDraft: upload into a DRAFT release so releases/latest keeps
+      # serving the previous version until the publish job validates and flips
+      # it public. Build both macOS arches sequentially on a single runner to
+      # avoid acquiring two congested macOS runners concurrently.
+      - uses: tauri-apps/tauri-action@v1
+        id: tauri-aarch64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Agent Hub ${{ github.ref_name }}"
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: "Agent Hub ${{ inputs.tag || github.ref_name }}"
           releaseBody: ${{ env.RELEASE_BODY }}
           releaseDraft: true
-          args: ${{ matrix.args }}
+          retryAttempts: 3
+          args: --target aarch64-apple-darwin
 
-      - name: Verify updater manifests
+      - uses: tauri-apps/tauri-action@v1
+        id: tauri-x64
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: "Agent Hub ${{ inputs.tag || github.ref_name }}"
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: true
+          retryAttempts: 3
+          args: --target x86_64-apple-darwin
+
+      - name: Verify macOS updater signatures
         shell: bash
         run: |
-          echo "Checking for updater manifests..."
-          MANIFEST="src-tauri/target/release/bundle/latest.json"
-          if [ -f "$MANIFEST" ]; then
-            echo "✅ Updater manifest found: latest.json"
-            echo "   Platforms:"
-            grep -oE '"(darwin|windows|linux)-[^"]*"' "$MANIFEST" | sort -u | while read -r p; do echo "     - $p"; done
-          else
-            echo "⚠️  WARNING: No updater manifest (latest.json) generated"
-            echo "   Make sure TAURI_SIGNING_PRIVATE_KEY is set in GitHub Secrets."
-            echo "   If key has password, TAURI_SIGNING_PRIVATE_KEY_PASSWORD must also be set."
-            echo "   Generate keys with: npx @tauri-apps/cli signer generate -w ~/.tauri/myapp.key"
+          shopt -s nullglob
+          missing=0
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            sigs=("src-tauri/target/${target}/release/bundle/macos/"*.sig)
+            if [ "${#sigs[@]}" -eq 0 ]; then
+              echo "❌ Missing updater signature (.sig) for ${target}"
+              missing=1
+            else
+              echo "✅ Found ${#sigs[@]} signature(s) for ${target}: ${sigs[*]}"
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Make sure TAURI_SIGNING_PRIVATE_KEY (and password if encrypted) is configured."
+            exit 1
           fi
 
-  # Normalize assets to lowercase agent-hub_* format, update manifest URLs,
-  # and flip the draft release public only after all matrix jobs finish.
+  build-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets != 'macos-only' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - run: npm ci
+      - run: npm run version -- ${{ inputs.tag || github.ref_name }}
+      - run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Windows background process behavior
+        run: cargo test --manifest-path src-tauri/Cargo.toml claude_plugin::tests
+
+      - name: Read release notes from tag annotation
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          git fetch --tags --force --quiet
+          {
+            echo "RELEASE_BODY<<__EOF__"
+            git tag -l --format='%(contents)' "$TAG"
+            echo "__EOF__"
+          } >> "$GITHUB_ENV"
+
+      - uses: tauri-apps/tauri-action@v1
+        id: tauri-windows
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: "Agent Hub ${{ inputs.tag || github.ref_name }}"
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: true
+          retryAttempts: 3
+
+      - name: Verify Windows updater signature
+        shell: bash
+        run: |
+          shopt -s nullglob
+          sigs=(src-tauri/target/release/bundle/nsis/*.sig)
+          if [ "${#sigs[@]}" -eq 0 ]; then
+            echo "❌ Missing Windows updater signature (.sig) in src-tauri/target/release/bundle/nsis/"
+            exit 1
+          fi
+          echo "✅ Found ${#sigs[@]} signature(s): ${sigs[*]}"
+
+  # Normalize assets to lowercase agent-hub_* format, validate all 3 updater
+  # platforms in latest.json, and flip the draft release public only after
+  # all selected build jobs succeed.
   publish:
-    needs: release
+    needs: [build-macos, build-windows]
+    if: ${{ !failure() && !cancelled() && (needs.build-macos.result == 'success' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Normalize release assets to lowercase agent-hub format
+      - name: Normalize and verify release assets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           echo "Normalizing release assets for $TAG in $GH_REPO..."
 
           WORKDIR=$(mktemp -d)
@@ -104,10 +196,32 @@ jobs:
           # Download all uploaded assets from the draft release
           gh release download "$TAG" --dir . --clobber
 
-          # Normalize updater manifest URLs (Agent.Hub_ -> agent-hub_)
-          if [ -f "latest.json" ]; then
-            sed -i -E 's/Agent[.+%20]+Hub_/agent-hub_/g' latest.json
+          if [ ! -f "latest.json" ]; then
+            echo "❌ Missing latest.json in draft release $TAG"
+            exit 1
           fi
+
+          # Normalize updater manifest URLs (Agent.Hub_ -> agent-hub_)
+          sed -i -E 's/Agent(\.|%20|\+| )Hub_/agent-hub_/g' latest.json
+
+          if grep -qE 'Agent(\.|%20|\+| )Hub_' latest.json; then
+            echo "❌ Unnormalized Agent Hub URL remains in latest.json"
+            cat latest.json
+            exit 1
+          fi
+
+          # Require all 3 platforms with non-empty url and signature
+          jq -e '
+            (.platforms["darwin-aarch64"].url // "") != "" and
+            (.platforms["darwin-aarch64"].signature // "") != "" and
+            (.platforms["darwin-x86_64"].url // "") != "" and
+            (.platforms["darwin-x86_64"].signature // "") != "" and
+            (.platforms["windows-x86_64"].url // "") != "" and
+            (.platforms["windows-x86_64"].signature // "") != ""
+          ' latest.json > /dev/null
+
+          echo "✅ Validated latest.json platforms:"
+          jq -r '.platforms | to_entries[] | "  - \(.key): \(.value.url)"' latest.json
 
           # Rename files matching Agent.Hub_* or "Agent Hub_*" to agent-hub_*
           shopt -s nullglob
@@ -140,4 +254,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "${{ github.ref_name }}" --draft=false
+        run: gh release edit "${{ inputs.tag || github.ref_name }}" --draft=false

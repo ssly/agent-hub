@@ -217,7 +217,7 @@ cd src-tauri && cargo test
 
 ## CI/CD
 
-`.github/workflows/release.yml` — 推送 `v*` tag 触发，构建 macOS（aarch64 + x86_64）和 Windows 产物，使用 minisign 签名，生成 updater manifest。**发布流程防竞态与小写命名规整**：三个 matrix job 统一上传到 **draft** release（`releaseDraft: true`，Windows 仅保留 NSIS 目标以节省耗时并移除多余 MSI）；全部完成后 publish job 下载资产将 `Agent.Hub_*` 统一重命名为小写规范的 `agent-hub_*`，同步修正 `latest.json` 中的 URL，最后 `gh release edit --draft=false` 公开（job 不 checkout，必须设 `GH_REPO`，否则 gh 找不到仓库，draft 永远不会公开）——构建窗口期 `releases/latest` 一直指向上一个正式版，检查更新不会拿到残缺的 latest.json。
+`.github/workflows/release.yml` — 推送 `v*` tag 触发，也支持 `workflow_dispatch` 对已有 tag 补跑（可选 `macos_runner` 与 `targets`：`all` / `macos-only` / `windows-only`）。构建拆分为 `build-macos`（默认 `macos-15-intel` 单 runner 顺序构建 aarch64 + x86_64，避免同时争抢两台拥塞的 `macos-latest` arm64 runner）与 `build-windows`（`windows-latest`，仅保留 NSIS 目标），使用 `tauri-apps/tauri-action@v1` 和 minisign 签名并统一上传到 **draft** release（`releaseDraft: true`）。全部选定构建完成后，`publish` job 下载资产将 `Agent.Hub_*` 统一重命名为小写规范的 `agent-hub_*`、修正 `latest.json` URL 并校验 `darwin-aarch64` / `darwin-x86_64` / `windows-x86_64` 三平台 `url` 与 `signature` 齐全且无未规整路径后，再 `gh release edit --draft=false` 公开（job 不 checkout，必须设 `GH_REPO`，否则 gh 找不到仓库，draft 永远不会公开）。
 
 ## 应用名称统一约定
 
