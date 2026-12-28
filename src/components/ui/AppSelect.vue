@@ -308,16 +308,15 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 28px;
   padding: 0 8px 0 8px;
   background: var(--surface);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   color: var(--ink-2);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
-  outline: none;
   box-shadow: var(--shadow-mist);
   transition: border-color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
 }
@@ -399,7 +398,7 @@ onUnmounted(() => {
 .app-select__search-input {
   flex: 1;
   min-width: 0;
-  height: 22px;
+  height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -407,6 +406,7 @@ onUnmounted(() => {
   font-size: 12px;
   outline: none;
 }
+.app-select__search:focus-within { box-shadow: inset 0 -2px var(--accent); }
 .app-select__search-input::placeholder {
   color: var(--ink-4);
 }
@@ -415,8 +415,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -480,7 +480,7 @@ onUnmounted(() => {
 }
 .app-select__option-label.is-path {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   direction: rtl;
   text-align: left;
 }

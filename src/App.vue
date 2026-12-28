@@ -621,7 +621,7 @@ onBeforeUnmount(() => {
               <span
                 v-if="target.has_skill"
                 class="text-[10px] px-1.5 py-0.5 rounded font-normal shrink-0"
-                style="background: var(--sunken); color: var(--amber-dark, #b45309);"
+                style="background: var(--sunken); color: var(--warning);"
                 :title="target.conflict_skills?.join(', ') || ''"
               >
                 {{ target.conflict_skills?.length > 1 ? t('sync.has_conflict_n', { n: target.conflict_skills.length }) : t('sync.has_conflict') }}
@@ -1001,13 +1001,13 @@ onBeforeUnmount(() => {
   line-height: 1.2;
 }
 .about-version {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
 }
 .about-tagline {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--ink-3);
 }
@@ -1026,7 +1026,7 @@ onBeforeUnmount(() => {
   padding: 3px 0;
 }
 .about-meta__label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--ink-4);
@@ -1088,7 +1088,7 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 .about-update__body {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
@@ -1127,7 +1127,7 @@ onBeforeUnmount(() => {
   transition: width .2s linear;
 }
 .about-update__meta {
-  font-size: 10px;
+  font-size: 12px;
   text-align: right;
   color: var(--ink-4);
 }

@@ -233,6 +233,12 @@ onMounted(() => {
   overflow: hidden;
   min-height: 0;
   --stats-list-pad: 24px;
+  /* Separate two data series even when both are green in the light theme. */
+  --stats-ai: var(--highlight);
+  --stats-me: var(--accent);
+}
+@media (max-width: 959px) {
+  .stats-page { --stats-list-pad: 16px; }
 }
 /* The filter bar tracks the list column in the sessions browser; the statistics
    page owns its own gutter (there is no list to align with). */
@@ -264,7 +270,7 @@ onMounted(() => {
   white-space: nowrap;
 }
 .stats-bar__hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-4);
   white-space: nowrap;
   overflow: hidden;
@@ -291,7 +297,7 @@ onMounted(() => {
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   white-space: nowrap;
   cursor: pointer;
@@ -327,11 +333,12 @@ onMounted(() => {
 .is-stale { opacity: .55; transition: opacity var(--dur-base) var(--ease-soft); }
 
 .stats-summary {
+  --success: var(--stats-ai);
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
   flex-wrap: wrap;
-  padding: 16px 18px;
+  padding: 16px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -345,8 +352,8 @@ onMounted(() => {
   display: grid;
   place-items: center;
   background: conic-gradient(
-    var(--success) 0deg var(--stats-ai-angle),
-    var(--accent) var(--stats-ai-angle) 360deg
+    var(--stats-ai) 0deg var(--stats-ai-angle),
+    var(--stats-me) var(--stats-ai-angle) 360deg
   );
 }
 .stats-donut__hole {
@@ -366,9 +373,11 @@ onMounted(() => {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .stats-donut__hole span {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--ink-4);
 }
 .stats-legend {
@@ -394,13 +403,13 @@ onMounted(() => {
   border-radius: 2px;
   flex: none;
 }
-.stats-legend__dot--ai { background: var(--success); }
-.stats-legend__dot--me { background: var(--accent); }
+.stats-legend__dot--ai { background: var(--stats-ai); }
+.stats-legend__dot--me { background: var(--stats-me); }
 .stats-cards {
   margin-left: auto;
   display: grid;
-  grid-template-columns: repeat(2, minmax(96px, auto));
-  gap: 12px 26px;
+  grid-template-columns: repeat(2, minmax(4.5rem, 1fr));
+  gap: 12px 20px;
 }
 .stats-card {
   display: flex;
@@ -416,7 +425,7 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 .stats-card__label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -441,7 +450,8 @@ onMounted(() => {
 .stats-agent__head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   min-width: 0;
 }
 .stats-agent__icon {
@@ -458,15 +468,16 @@ onMounted(() => {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 14px;
-  font-size: 11.5px;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
   color: var(--ink-3);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .stats-agent__meta b { color: var(--ink-2); font-weight: 600; }
-.stats-agent__meta-ai b { color: var(--success); }
-.stats-agent__meta-me b { color: var(--accent); }
+.stats-agent__meta-ai b { color: var(--stats-ai); }
+.stats-agent__meta-me b { color: var(--stats-me); }
 .stats-agent__track {
   margin-top: 8px;
   height: 8px;
@@ -482,15 +493,16 @@ onMounted(() => {
   transition: width var(--dur-slow) var(--ease-out);
 }
 .stats-agent__seg { height: 100%; }
-.stats-agent__seg--me { background: var(--accent); }
-.stats-agent__seg--ai { background: var(--success); }
+.stats-agent__seg--me { background: var(--stats-me); }
+.stats-agent__seg--me + .stats-agent__seg--ai { box-shadow: inset 1px 0 var(--surface); }
+.stats-agent__seg--ai { background: var(--stats-ai); }
 
 .stats-footnotes {
   margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-4);
 }
 </style>

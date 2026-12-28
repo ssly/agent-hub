@@ -54,12 +54,10 @@ const breadcrumb = computed(() => {
     const names: Record<string, string> = {
       codex: 'Codex',
       'claude-code': 'Claude Code',
-      'grok-build': 'Grok Build TUI',
-      'kimi-code': 'Kimi Code',
       deepseek: 'DeepSeek Harness',
     }
     if (!switchStore.selectedAgent) return t('switch.title')
-    const readOnly = ['codex', 'grok-build', 'kimi-code', 'deepseek'].includes(switchStore.selectedAgent)
+    const readOnly = ['codex', 'deepseek'].includes(switchStore.selectedAgent)
     const title = readOnly ? t('switch.current_account_title') : t('switch.title')
     return `${title} — ${names[switchStore.selectedAgent] || ''}`
   }
@@ -277,24 +275,24 @@ const totalPluginMatches = computed(() => {
   position: relative;
   display: flex;
   align-items: center;
-  width: 14rem;
-  height: 28px;
+  width: min(17rem, 32vw);
+  min-width: 0;
+  height: 32px;
   background: color-mix(in srgb, var(--surface) 88%, var(--sunken));
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  padding: 0 8px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0 4px 0 10px;
   gap: 6px;
   transition: all var(--dur-fast) var(--ease-soft);
 }
 .ah-toolbar-search:hover {
-  border-color: var(--border);
+  border-color: var(--border-strong);
 }
 .ah-toolbar-search:focus-within,
 .ah-toolbar-search.is-active {
-  width: 17rem;
   background: var(--surface);
-  border-color: var(--frost-border);
-  box-shadow: 0 0 0 3px var(--accent-soft), 0 2px 10px var(--frost-glow);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .ah-toolbar-search__icon {
   flex-shrink: 0;
@@ -310,11 +308,11 @@ const totalPluginMatches = computed(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   font-family: var(--font-mono);
   padding: 0 5px;
-  height: 16px;
+  height: 20px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
@@ -334,7 +332,7 @@ const totalPluginMatches = computed(() => {
   border: none;
   background: transparent;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
 }
 .ah-toolbar-search__input::placeholder {
@@ -344,8 +342,8 @@ const totalPluginMatches = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -361,6 +359,7 @@ const totalPluginMatches = computed(() => {
 
 /* Windows-style caption buttons, flush with the toolbar's top-right corner. */
 .ah-win-controls {
+  flex: none;
   display: flex;
   align-items: stretch;
   align-self: stretch;

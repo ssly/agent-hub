@@ -25,21 +25,14 @@ struct KiroSources {
 
 struct KiroDbHandle {
     conn: Connection,
-    temp_files: Vec<PathBuf>,
+    // Fields drop in order. Close SQLite before removing its files on Windows.
+    _snapshot: Option<tempfile::TempDir>,
 }
 
 impl std::ops::Deref for KiroDbHandle {
     type Target = Connection;
     fn deref(&self) -> &Self::Target {
         &self.conn
-    }
-}
-
-impl Drop for KiroDbHandle {
-    fn drop(&mut self) {
-        for file in &self.temp_files {
-            let _ = fs::remove_file(file);
-        }
     }
 }
 
@@ -613,90 +606,69 @@ fn build_structured_summary(
 }
 
 fn open_kiro_db_readonly(path: &Path) -> Option<KiroDbHandle> {
-    if let Ok(conn) = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let readable = |conn: &Connection| {
         let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
-        if conn
-            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
-            .is_ok()
-        {
-            return Some(KiroDbHandle {
-                conn,
-                temp_files: Vec::new(),
-            });
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).is_ok()
+    };
+    if let Ok(conn) = Connection::open_with_flags(path, flags) {
+        if readable(&conn) {
+            return Some(KiroDbHandle { conn, _snapshot: None });
         }
     }
-    // Windows kiro-cli may hold an active lock on data.sqlite3; immutable URI
-    // reads a consistent snapshot without creating -shm/-wal files.
-    let uri = sqlite_immutable_uri(path);
-    if let Ok(conn) = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
-        let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
-        if conn
-            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
-            .is_ok()
-        {
-            return Some(KiroDbHandle {
-                conn,
-                temp_files: Vec::new(),
-            });
+
+    // immutable=1 ignores the WAL, so a table can be visible while its newest
+    // committed sessions are missing. Only use immutable for a stable base
+    // with neither a WAL nor a rollback journal.
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let wal = sidecar("-wal");
+    let journal = sidecar("-journal");
+    let stamp = |file: &Path| -> std::io::Result<_> {
+        match fs::metadata(file) {
+            Ok(meta) => Ok(Some((meta.len(), meta.modified()?))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
         }
-    }
-    // Fallback for Windows sharing violations when kiro-cli 3.10+ holds an
-    // active lock on data.sqlite3: copy the DB (plus optional WAL/SHM) to a
-    // unique temp file and read from the copy.
-    let temp_base = std::env::temp_dir().join(format!(
-        "ah_kiro_sess_{}.sqlite3",
-        uuid::Uuid::new_v4()
-    ));
-    if fs::copy(path, &temp_base).is_err() {
-        return None;
-    }
-    let mut temp_files = vec![temp_base.clone()];
-    for suffix in ["-wal", "-shm"] {
-        let mut src_os = path.as_os_str().to_os_string();
-        src_os.push(suffix);
-        let src_side = PathBuf::from(src_os);
-        if src_side.is_file() {
-            let mut dst_os = temp_base.as_os_str().to_os_string();
-            dst_os.push(suffix);
-            let dst_side = PathBuf::from(dst_os);
-            if fs::copy(&src_side, &dst_side).is_ok() {
-                temp_files.push(dst_side);
+    };
+    let state = || Some((stamp(path).ok()??, stamp(&wal).ok()?, stamp(&journal).ok()?));
+    for _ in 0..2 {
+        let before = state()?;
+        if before.1.is_none() && before.2.is_none() {
+            if let Ok(conn) = Connection::open_with_flags(
+                sqlite_immutable_uri(path), flags | OpenFlags::SQLITE_OPEN_URI,
+            ) {
+                if readable(&conn) && state()? == before {
+                    return Some(KiroDbHandle { conn, _snapshot: None });
+                }
             }
         }
-    }
-    let opened = Connection::open_with_flags(
-        &temp_base,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()
-    .or_else(|| {
-        Connection::open_with_flags(
-            sqlite_immutable_uri(&temp_base),
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
-    });
-    if let Some(conn) = opened {
-        let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
-        if conn
-            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
-            .is_ok()
-        {
-            return Some(KiroDbHandle { conn, temp_files });
+
+        // Copy only committed-state inputs to a private directory. Let SQLite
+        // rebuild its shared memory there instead of copying a live lock file.
+        let snapshot = tempfile::Builder::new().prefix("agent-hub-kiro-").tempdir().ok()?;
+        let copy = snapshot.path().join("data.sqlite3");
+        fs::copy(path, &copy).ok()?;
+        if before.1.is_some() {
+            fs::copy(&wal, snapshot.path().join("data.sqlite3-wal")).ok()?;
         }
-    }
-    for f in temp_files {
-        let _ = fs::remove_file(f);
+        if before.2.is_some() {
+            fs::copy(&journal, snapshot.path().join("data.sqlite3-journal")).ok()?;
+        }
+        if state()? != before {
+            continue;
+        }
+        // Recovery may need write access to the disposable snapshot only.
+        let conn = Connection::open_with_flags(
+            &copy, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ).ok()?;
+        conn.pragma_update(None, "query_only", true).ok()?;
+        if readable(&conn) {
+            return Some(KiroDbHandle { conn, _snapshot: Some(snapshot) });
+        }
     }
     None
 }
@@ -2560,5 +2532,39 @@ mod tests {
         let err = delete_kiro_session_in_dir(dir.path(), "missing")
             .expect_err("missing session should fail");
         assert!(err.contains("not found"));
+    }
+}
+
+#[cfg(test)]
+mod locked_read_tests {
+    use super::*;
+
+    #[test]
+    fn reads_committed_wal_session_while_cli_holds_exclusive_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session #1 数据.sqlite3");
+        let cli = Connection::open(&path).unwrap();
+        cli.execute_batch(
+            "PRAGMA locking_mode=EXCLUSIVE;
+             PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE conversations (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        ).unwrap();
+        let value = serde_json::json!({
+            "conversation_id": "locked-qa",
+            "history": [[{"Prompt": {"prompt": "saved question"}}, {"Response": {"content": "saved answer"}}]]
+        });
+        cli.execute(
+            "INSERT INTO conversations (key, value) VALUES (?1, ?2)",
+            rusqlite::params![r"C:\QA", value.to_string()],
+        ).unwrap();
+        cli.execute_batch("BEGIN EXCLUSIVE; DELETE FROM conversations;").unwrap();
+        let listed = collect_sqlite_sessions(&path);
+        assert_eq!(listed.len(), 1, "must include the last committed WAL row");
+        assert_eq!(listed[0].id, "locked-qa");
+        assert_eq!(listed[0].message_count, Some(2));
+        cli.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(cli.query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 }

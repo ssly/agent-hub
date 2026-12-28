@@ -103,7 +103,7 @@ async function handleTabClick(tabId: typeof tabs[number]['id']) {
     sessionMonitorStore.initialize()
     await sessionsStore.refreshPlatforms(true)
   } else if (tabId === 'accounts') {
-    const validAgents = ['codex', 'claude-code', 'kiro', 'deepseek']
+    const validAgents = ['codex', 'claude-code', 'deepseek']
     const stored = localStorage.getItem('ah-switch-agent')
     if (!switchStore.selectedAgent || !validAgents.includes(switchStore.selectedAgent)) {
       await switchStore.selectAgent((stored && validAgents.includes(stored)) ? stored : 'codex')
@@ -147,7 +147,6 @@ function getSidebarItems() {
   if (appStore.currentTab === 'accounts') return [
     { id: 'codex', display_name: 'Codex' },
     { id: 'claude-code', display_name: 'Claude Code' },
-    { id: 'kiro', display_name: 'Kiro' },
     { id: 'deepseek', display_name: 'DeepSeek Harness' },
   ]
   return pluginsStore.platforms
@@ -451,8 +450,10 @@ function isItemMuted(id: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
 }
 .sidebar-footer-actions {
   display: inline-flex;
@@ -463,7 +464,7 @@ function isItemMuted(id: string) {
 .sidebar-footer-version {
   flex: none;
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   white-space: nowrap;
 }
@@ -471,8 +472,8 @@ function isItemMuted(id: string) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -482,15 +483,18 @@ function isItemMuted(id: string) {
   transition: color .15s ease, background-color .15s ease;
 }
 .sidebar-footer-btn--text {
-  width: auto;
-  min-width: 20px;
+  min-width: 28px;
   padding: 0 3px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
+}
+.sidebar-footer-btn svg {
+  width: 15px;
+  height: 15px;
 }
 .sidebar-footer-btn:hover {
   color: var(--accent);
-  background: var(--sunken);
+  background: var(--surface);
 }
 .sidebar-footer-btn--has-trash {
   color: var(--danger);
@@ -501,15 +505,15 @@ function isItemMuted(id: string) {
 }
 .sidebar-footer-trash-badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 12px;
-  height: 12px;
+  top: -3px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
   padding: 0 3px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 8.5px;
+  font-size: 10px;
   font-family: var(--font-mono);
   font-weight: 600;
   line-height: 12px;
@@ -526,7 +530,7 @@ function isItemMuted(id: string) {
 }
 
 .ah-nav {
-  padding: 6px 8px;
+  padding: 8px;
   border-bottom: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
@@ -537,45 +541,43 @@ function isItemMuted(id: string) {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  padding: 6px 9px;
-  height: 30px;
+  padding: 6px 11px;
+  height: 36px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft), box-shadow var(--dur-fast) var(--ease-soft);
 }
 .ah-nav-item:hover { background: var(--hover); color: var(--ink); }
 .ah-nav-item.is-active {
-  background: var(--surface);
-  border-color: var(--frost-border);
-  color: var(--ink);
+  background: var(--nav-active);
+  color: var(--nav-on-active);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
 }
 .ah-nav-item__icon { flex-shrink: 0; color: var(--ink-2); transition: color var(--dur-fast) var(--ease-soft); }
 .ah-nav-item:hover .ah-nav-item__icon { color: var(--ink); }
-.ah-nav-item.is-active .ah-nav-item__icon { color: var(--accent); }
+.ah-nav-item.is-active .ah-nav-item__icon { color: inherit; }
 .ah-scope-picker {
-  padding: 6px 10px;
+  padding: 8px;
   border-bottom: 1px solid var(--hairline);
 }
 .ah-scope-picker__control {
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 28px;
-  border: 1px solid var(--hairline);
+  height: 32px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   overflow: hidden;
   transition: border-color var(--dur-fast) var(--ease-soft);
 }
 .ah-scope-picker__control:hover {
-  border-color: var(--border-hover, var(--hairline));
+  border-color: var(--border-strong);
 }
 .ah-scope-picker__main {
   min-width: 0;
@@ -586,13 +588,17 @@ function isItemMuted(id: string) {
   align-items: center;
   gap: 6px;
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   text-align: left;
   background: transparent;
   border: none;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
+}
+.ah-scope-picker__main:focus-visible,
+.ah-scope-picker__reset:focus-visible {
+  outline-offset: -2px;
 }
 .ah-scope-picker__main:hover {
   background: var(--hover);
@@ -628,6 +634,11 @@ function isItemMuted(id: string) {
   color: var(--ink);
   background: var(--hover);
 }
+@media (max-height: 680px) {
+  .ah-nav-item { height: 32px; }
+  .ah-nav, .ah-scope-picker { padding-block: 6px; }
+}
+
 .about-spin {
   animation: about-spin 0.8s linear infinite;
 }
@@ -645,15 +656,15 @@ function isItemMuted(id: string) {
 }
 .ah-platform-item__status-dot.is-running {
   background: var(--signal-green);
-  box-shadow: 0 0 5px color-mix(in srgb, var(--signal-green) 55%, transparent);
 }
 .ah-platform-item__status-dot.is-waiting {
   background: var(--signal-yellow);
-  box-shadow: 0 0 5px color-mix(in srgb, var(--signal-yellow) 55%, transparent);
+  border-radius: 1px;
+  transform: rotate(45deg);
 }
 .ah-platform-item__status-dot.is-unread {
   background: var(--signal-red);
-  box-shadow: 0 0 5px color-mix(in srgb, var(--signal-red) 55%, transparent);
+  border-radius: 1px;
 }
 .ah-platform-item__status-dot.is-ended {
   background: var(--ink-4);

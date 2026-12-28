@@ -122,7 +122,7 @@ function componentsLabel(plugin: QwenPlugin) {
   gap: 4px 10px;
   color: var(--ink-4);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

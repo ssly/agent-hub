@@ -12,7 +12,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 export const isTauri = typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__
 
 if (typeof window !== 'undefined' && !isTauri) {
-  console.log('%c🎨 Agent Hub — Web Debug Mode (mock data)', 'color: #3A6B8C; font-weight: bold; font-size: 14px')
+  console.log('%c🎨 Agent Hub — Web Debug Mode (mock data)', 'color: #1D4436; font-weight: bold; font-size: 14px')
 }
 
 function snakeToCamel(s: string): string {
@@ -463,13 +463,7 @@ export interface UsageWindow {
   // Duration of the window in seconds (5h=18000, 7d=604800, 30d=2592000).
   window_seconds: number
 }
-// "Rate-limit reset" credits — the one-click window reset button on the
-// ChatGPT web UI draws from this pool. `available_count` = resets remaining.
-export interface ResetCredits {
-  available_count: number
-}
 export interface CodexUsage {
-  // Email derived from the currently logged-in Codex CLI account.
   account_name: string | null
   plan_type: string
   // All returned quota windows, sorted by duration. New tray UI uses this so
@@ -477,33 +471,13 @@ export interface CodexUsage {
   usage_windows: UsageWindow[]
   primary_window: UsageWindow | null
   secondary_window: UsageWindow | null
-  reset_credits: ResetCredits | null
 }
 export const getCodexUsage = () => invoke<CodexUsage>('get_codex_usage')
-
-// Codex rate-limit reset credits with validity period.
-// Comes from a SEPARATE endpoint (/wham/rate-limit-reset-credits) because the
-// usage endpoint only carries `available_count`, not the per-credit expiry.
-// Each credit is valid ~30 days from grant; `next_expires_at` is the soonest.
-export interface ResetCreditEntry {
-  status: string                 // "available" | "redeemed" | ...
-  expires_at: string | null      // ISO-8601, e.g. "2026-07-31T20:03:43Z"
-  granted_at: string | null      // ISO-8601
-  title: string | null           // e.g. "Full reset (Weekly + 5 hr)"
-}
-export interface CodexResetCredits {
-  available_count: number
-  next_expires_at: string | null // soonest-expiring available credit
-  credits: ResetCreditEntry[]
-}
-export const getCodexResetCredits = () =>
-  invoke<CodexResetCredits>('get_codex_reset_credits')
 
 // Shared Codex quota snapshot used by both the Accounts view and tray popup.
 // Backend caches for 10 minutes unless `force` is true (manual refresh).
 export interface CodexTraySnapshot {
   usage: CodexUsage
-  reset_credits: CodexResetCredits | null
   last_query_at: number
 }
 export const getCodexTrayUsage = (force = false) =>
@@ -520,26 +494,6 @@ export const setUsageTrayHovered = (hovered: boolean) =>
 export const setUsageTrayOverlay = (open: boolean) =>
   invoke<void>('set_usage_tray_overlay', { open })
 export const openUsageTray = () => invoke<void>('open_usage_tray')
-
-
-// Claude Code official-login (OAuth subscription) usage. The backend reads
-// the CLI's own credentials read-only (CLAUDE_CODE_OAUTH_TOKEN env → macOS
-// Keychain "Claude Code-credentials" → ~/.claude/.credentials.json) and calls
-// the same /api/oauth/usage endpoint as Claude Code's /usage. Tokens are never
-// refreshed by us — an expired login surfaces a re-login hint instead.
-// Backend caches for 10 minutes unless `force` is true (manual refresh).
-export interface ClaudeUsage {
-  account_name: string | null
-  // subscriptionType from the OAuth credentials (pro / max / …), "unknown" fallback.
-  plan_type: string
-  window_5h: UsageWindow | null
-  window_weekly: UsageWindow | null
-  // Windows in ascending order, for generic iteration.
-  usage_windows: UsageWindow[]
-  fetched_at: number
-}
-export const getClaudeUsage = (force = false) =>
-  invoke<ClaudeUsage>('get_claude_usage', { force })
 
 // DeepSeek key resolution mirrors DeepSeek Harness's own layering:
 // env DEEPSEEK_API_KEY → ~/.dsh/.credentials.yaml → ~/.dsh/.env. There is no
@@ -565,39 +519,8 @@ export const getDeepseekSettings = () =>
 export const getDeepseekUsage = (force = false) =>
   invoke<DeepSeekUsage>('get_deepseek_usage', { force })
 
-// Kiro / Kiro CLI plan limits and credit usage via official control plane API.
-export interface KiroFreeTrial {
-  current_usage: number
-  usage_limit: number
-  status: string
-  expiry: number | null
-}
-
-export interface KiroAddOnCredit {
-  used: number
-  total: number
-  expires_at: number | null
-  is_active: boolean
-}
-
-export interface KiroUsage {
-  account_name: string | null
-  plan_type: string
-  usage_window: UsageWindow
-  usage_windows: UsageWindow[]
-  credits_used: number
-  credits_limit: number
-  free_trial: KiroFreeTrial | null
-  add_on_credits: KiroAddOnCredit[]
-  fetched_at: number
-}
-export const getKiroUsage = (force = false) =>
-  invoke<KiroUsage>('get_kiro_usage', { force })
-
 export interface UsageProviderAvailability {
   codex: boolean
-  claude_code: boolean
-  kiro?: boolean
 }
 export const getUsageProviderAvailability = () =>
   invoke<UsageProviderAvailability>('get_usage_provider_availability')

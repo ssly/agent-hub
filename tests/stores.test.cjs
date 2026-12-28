@@ -199,6 +199,37 @@ test('a refresh finishing during a new selection cannot dismiss its spinner', as
   assert.equal(sessions.sessions[0].id, 'correct')
 })
 
+test('Accounts ignores retired usage settings, preserves Claude profiles and queries the two official providers', async () => {
+  const calls = []
+  const settings = { listening: { 'claude-code': true, kiro: true, codex: false, deepseek: true } }
+  localStorage.getItem = () => 'kiro'
+  api.getUsageMonitorSettings = api.setUsageSelectedAgent = async () => settings
+  api.listSwitchProfiles = async agent => {
+    calls.push('profiles/' + agent)
+    return { profiles: [{ id: 'stored' }] }
+  }
+  api.getCodexTrayUsage = async force => {
+    calls.push('codex/' + force)
+    return { usage: { usage_windows: [] }, last_query_at: 20 }
+  }
+  api.getDeepseekSettings = async () => ({ has_key: true })
+  api.getDeepseekUsage = async () => { calls.push('balance'); return { fetched_at: 21 } }
+  const model = storeModule('switch').useSwitchStore()
+  await model.loadSelectedAgent()
+  assert.equal(model.selectedAgent, 'codex')
+  assert.deepEqual(calls, [])
+  await model.selectAgent('kiro')
+  assert.equal(model.selectedAgent, 'codex')
+  await model.refreshCodexUsage(true)
+  assert.equal(model.codexUsageLastQuery, 20000)
+  await model.selectAgent('claude-code')
+  assert.equal(model.profiles[0].id, 'stored')
+  assert.equal(model.isAgentListened('claude-code'), false)
+  await model.selectAgent('deepseek')
+  assert.equal(model.deepseekUsageLastQuery, 21000)
+  assert.deepEqual(calls, ['codex/true', 'profiles/claude-code', 'balance'])
+})
+
 test('DeepSeek manual refresh re-checks credentials and reports skip without querying when missing', async () => {
   let hasKey = false
   let settingsCalls = 0

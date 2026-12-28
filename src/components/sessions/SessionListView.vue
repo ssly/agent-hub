@@ -1025,7 +1025,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
 .session-list-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr));
-  gap: 6px 12px;
+  gap: 8px 12px;
 }
 /* The list branch's toolbar tracks the list column in every layout: it starts
    on the cards' left edge and uses the full row (the right-hand group — path
@@ -1041,6 +1041,22 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
   margin-right: 0;
   flex-wrap: wrap;
   row-gap: 8px;
+}
+/* The right-hand group must also wrap. At 800px even a single
+   selection can make the translated action labels wider than the list. */
+.ah-filter-bar__inner > .flex-none {
+  width: max-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+.ah-filter-bar__inner .ah-path-select {
+  flex: none;
+  width: clamp(8rem, 14vw, 14rem);
+}
+.ah-filter-bar__inner > .min-w-0 {
+  flex-wrap: wrap;
 }
 .session-monitor-banner {
   display: flex;
@@ -1082,7 +1098,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
   border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 .session-row__line {
@@ -1101,15 +1117,13 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
 :deep(.session-card--located) {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
-  box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25)) !important;
+  box-shadow: 0 0 16px var(--accent-mid, rgba(29, 68, 54, 0.22)) !important;
   animation: session-locate-pulse 2.5s ease-out forwards;
 }
 @keyframes session-locate-pulse {
-  0% { transform: scale(1.015); }
-  20% { transform: scale(1); }
   70% {
     outline-color: var(--accent);
-    box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25));
+    box-shadow: 0 0 16px var(--accent-mid, rgba(29, 68, 54, 0.22));
   }
   100% {
     outline-color: transparent;
@@ -1162,7 +1176,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-3);
   white-space: nowrap;
@@ -1202,7 +1216,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 26px;
+  height: 28px;
   width: 28px;
   padding: 0;
   color: var(--ink-4);
@@ -1233,10 +1247,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
 }
 .ah-search-snippet:hover {
   border-color: var(--accent);
-  filter: brightness(0.97);
-}
-:root.dark .ah-search-snippet:hover {
-  filter: brightness(1.15);
+  background: var(--accent-soft);
 }
 
 /* Session search in action bar */
@@ -1244,13 +1255,22 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
   position: relative;
   display: flex;
   align-items: center;
-  width: 190px;
-  flex-shrink: 0;
-  transition: width var(--dur-fast) var(--ease-soft);
+  width: clamp(10rem, 20vw, 14rem);
+  min-width: 0;
 }
 
-.ah-session-search:focus-within {
-  width: 230px;
+@media (max-width: 959px) {
+  .session-page { --session-list-pad: 16px; }
+  .ah-filter-bar--selecting .ah-filter-bar__inner {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    justify-content: stretch;
+    gap: 8px;
+  }
+  .ah-filter-bar--selecting .ah-filter-bar__inner > .flex-none { display: contents; }
+  .ah-filter-bar--selecting .ah-filter-bar__inner > .min-w-0 { grid-column: 1 / 3; }
+  .ah-filter-bar--selecting .ah-session-search { grid-column: 3 / 5; width: 100%; }
+  .ah-filter-bar--selecting .btn-sm { padding-inline: 8px; }
 }
 
 .ah-session-search-icon {
@@ -1268,7 +1288,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
 .ah-session-search-input {
   width: 100%;
   height: 28px;
-  padding: 0 24px 0 26px;
+  padding: 0 28px 0 26px;
   font-size: 12px;
   color: var(--ink);
   background: var(--surface);
@@ -1286,17 +1306,17 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
 
 .ah-session-search-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .ah-session-search-clear {
   position: absolute;
-  right: 5px;
+  right: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);

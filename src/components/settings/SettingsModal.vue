@@ -270,14 +270,20 @@ async function persistMonitorLimit() {
 </template>
 
 <style scoped>
+.settings-modal {
+  gap: 16px;
+}
+.settings-section {
+  gap: 8px;
+}
 .settings-section__title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--ink);
   line-height: 1.25;
 }
 .settings-section__subtitle {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
   margin-top: 2px;
   line-height: 1.35;
@@ -287,9 +293,9 @@ async function persistMonitorLimit() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
   background: var(--sunken);
@@ -322,7 +328,9 @@ async function persistMonitorLimit() {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 280px;
+  /* Keep both sliders in view at the 600px native minimum height. */
+  max-height: clamp(144px, 85vh - 344px, 280px);
+  scroll-padding-block: 6px;
   overflow-y: auto;
   padding: 4px;
   background: var(--surface);
@@ -335,6 +343,7 @@ async function persistMonitorLimit() {
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
+  min-height: 36px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-soft);
@@ -344,8 +353,10 @@ async function persistMonitorLimit() {
   background: var(--hover);
 }
 .settings-agent-row.is-enabled {
-  background: color-mix(in srgb, var(--hover) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
 }
+.settings-agent-row:focus-within,
+.settings-agent-row.is-enabled:focus-within,
 .settings-agent-row.is-enabled:hover {
   background: var(--hover);
 }
@@ -359,14 +370,16 @@ async function persistMonitorLimit() {
 .settings-agent-checkbox input {
   position: absolute;
   opacity: 0;
-  width: 0;
-  height: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: inherit;
 }
 .settings-agent-checkbox__box {
-  width: 15px;
-  height: 15px;
-  border-radius: 2px;
-  border: 1.5px solid var(--border);
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--control-line);
   background: var(--surface);
   display: flex;
   align-items: center;
@@ -376,6 +389,10 @@ async function persistMonitorLimit() {
 .settings-agent-checkbox input:checked + .settings-agent-checkbox__box {
   background: var(--accent);
   border-color: var(--accent);
+}
+.settings-agent-checkbox input:focus-visible + .settings-agent-checkbox__box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .check-icon {
   color: var(--on-accent);
@@ -403,14 +420,14 @@ async function persistMonitorLimit() {
 }
 
 .settings-agent-path {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: var(--ink-3);
   padding: 2px 6px;
   background: var(--sunken);
   border-radius: var(--radius-sm);
   white-space: nowrap;
-  max-width: 15rem;
+  max-width: min(15rem, 36%);
   overflow: hidden;
   text-overflow: ellipsis;
   flex: none;
@@ -420,7 +437,7 @@ async function persistMonitorLimit() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 7px;
   border-radius: 999px;
   flex: none;
@@ -437,7 +454,6 @@ async function persistMonitorLimit() {
 }
 .settings-agent-status.is-detected .settings-agent-status__dot {
   background: var(--success);
-  box-shadow: 0 0 4px color-mix(in srgb, var(--success) 60%, transparent);
 }
 .settings-agent-status.is-missing {
   background: var(--sunken);
@@ -450,43 +466,44 @@ async function persistMonitorLimit() {
 .usage-settings-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 14px;
+  height: 24px;
   margin: 0;
   padding: 0;
   background: transparent;
   cursor: pointer;
 }
-.usage-settings-slider:focus { outline: none; }
+.usage-settings-slider:focus-visible { border-radius: 4px; }
 .usage-settings-slider::-webkit-slider-runnable-track {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--border);
+  background: var(--control-line);
 }
 .usage-settings-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-top: -4.5px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--signal-red);
-  cursor: grab;
-}
-.usage-settings-slider::-moz-range-track {
-  height: 3px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--border);
-}
-.usage-settings-slider::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
   border: 0;
   border-radius: 50%;
   background: var(--accent);
   cursor: grab;
 }
+.usage-settings-slider::-moz-range-track {
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--control-line);
+}
+.usage-settings-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: grab;
+}
+.usage-settings-slider:active { cursor: grabbing; }
 .usage-settings-value {
   min-width: 46px;
   text-align: right;

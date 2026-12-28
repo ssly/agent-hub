@@ -4,7 +4,7 @@ Agent Hub 的项目上下文文档，供 AI Agent 和开发者快速了解项目
 
 ## 项目概述
 
-Agent Hub 是一个基于 Tauri 2.x 的桌面应用，用于统一管理本地多个 AI Agent 平台的插件（Skill、MCP Server、Claude Code 原生插件）、会话和账号。当前版本 **0.33.0**。
+Agent Hub 是一个基于 Tauri 2.x 的桌面应用，用于统一管理本地多个 AI Agent 平台的插件（Skill、MCP Server、Claude Code 原生插件）、会话和账号。当前版本 **0.33.3**。
 
 ## 架构
 
@@ -46,7 +46,7 @@ src/
     zcode-plugins.ts      # ZCode 插件市场（只读）
     qwen-plugins.ts       # Qwen Code 扩展（只读）
     sessions.ts           # 会话浏览与 HTML 导出
-    switch.ts             # 账号切换 + 各平台用量（Codex/Claude/Kiro/DeepSeek）
+    switch.ts             # 账号切换 + 各平台用量（Codex/DeepSeek）
   composables/
     useToast.ts           # 全局 toast
   directives/
@@ -100,10 +100,10 @@ src-tauri/src/
     opencode_plugin.rs    # OpenCode 观察型插件：~/.config/opencode/plugins/agent-hub-opencode-monitor/
     service.rs            # 多 Agent 事件聚合服务（inbox watcher）
     types.rs              # AgentKind、HookEvent、SessionState、MonitorSnapshot
-  switch/                 # 账号切换 + 用量查询（Codex/Claude/Kiro/DeepSeek）
+  switch/                 # 账号切换 + 用量查询（Codex/DeepSeek）
     model.rs              # AuthProfile, ProfileMeta
-    commands.rs           # Profile CRUD + 切换 + get_codex_usage / get_claude_usage / get_kiro_usage
-    kiro.rs               # Kiro 配额查询：自动读取本地 SQLite/JSON/环境变量凭证，调官方 Get-Usage-Limits（管理接口，0 消耗），支持托盘与账号页
+    commands.rs           # Profile CRUD + 切换 + get_codex_usage
+    codex.rs              # Codex CLI app-server，按窗口时长排序并处理超时与子进程回收
     monitor_settings.rs   # 用量监听共享设置（写入 usage-monitor.json）：刷新间隔 1–10 分钟（默认 5）、监控面板消息监听个数 6–12 条（默认 6）、当前选中 Agent、按 Agent 监听启停；setter 发 usage-monitor-settings-changed 事件，主窗口与托盘双窗口同步
     deepseek.rs           # DeepSeek 余额查询：Key 自动读取 DeepSeek Harness 凭证（env DEEPSEEK_API_KEY → ~/.dsh/.credentials.yaml 的 refs.DEEPSEEK_API_KEY，兼容预发布扁平顶层键 → ~/.dsh/.env，无手动输入），调官方 /user/balance（管理接口，不消耗 token）；settings 仅上报 has_key；仅在账号页，不进托盘 provider
   monitor/                # Agent 监控（未启用）
@@ -199,11 +199,11 @@ Skill 复制（`sync/service.rs`）支持“复制文件（推荐）”与“创
 
 ### 账号切换
 
-Profile 存储在 `~/.agent-hub/switch/<agent-type>/<uuid>/`，按平台稳定身份检测当前活跃账号（Codex 用 `account_id`，Claude Code 用 `env.ANTHROPIC_AUTH_TOKEN`）。切换时原子替换（tmp + rename）。Switch 视图还提供 Codex 用量查询（`get_codex_usage` 命令，调用 ChatGPT 内部 usage 接口返回 5h/7d 窗口配额）。
+Profile 存储在 `~/.agent-hub/switch/<agent-type>/<uuid>/`。Claude Code 支持账号切换。Codex 通过官方 CLI 的 `app-server` 查询 `account/rateLimits/read`，账号页与托盘共享缓存。
 
-Claude Code 同时支持官方 `/login` OAuth 订阅账号（meta.json `kind` 为 `token`|`oauth`，老 profile 默认 `token`）：settings.json 无 env token 且凭证存在（macOS keychain `Claude Code-credentials` 或 `<CLAUDE_CONFIG_DIR|~/.claude>/.credentials.json`）即视为 oauth 模式，身份用 `~/.claude.json` 的 `oauthAccount.accountUuid`（回退 email）。oauth profile 的 config.json 存凭证 JSON 原文，切换时写回 keychain（`security add-generic-password -U`，失败回落原子写 `.credentials.json` 0600）并从 settings.json 移除 env token；清除/删除当前账号对 oauth 模式拒绝（须先在 Claude Code 中 /logout）。Token 策略只读不刷新，过期提示用户打开一次 Claude Code。`get_claude_usage` 命令用 OAuth access token 调 `https://api.anthropic.com/api/oauth/usage` 返回 5h/7d 窗口（`UsageProviderAvailability.claude_code` 标记凭证可用）。
+Claude Code 同时支持官方 `/login` OAuth 订阅账号（meta.json `kind` 为 `token`|`oauth`，老 profile 默认 `token`）：settings.json 无 env token 且凭证存在（macOS keychain `Claude Code-credentials` 或 `<CLAUDE_CONFIG_DIR|~/.claude>/.credentials.json`）即视为 oauth 模式，身份用 `~/.claude.json` 的 `oauthAccount.accountUuid`（回退 email）。oauth profile 的 config.json 存凭证 JSON 原文，切换时写回 keychain（`security add-generic-password -U`，失败回落原子写 `.credentials.json` 0600）并从 settings.json 移除 env token；清除/删除当前账号对 oauth 模式拒绝（须先在 Claude Code 中 /logout）。仅用凭证判断登录状态及执行用户指定的账号切换。
 
-Kiro 配额用量（`switch/kiro.rs`）：纯只读查询官方管理接口 `https://management.us-east-1.kiro.dev/Get-Usage-Limits?origin=KIRO_CLI`（0 token 消耗），自动读取本地凭证（优先 Kiro CLI SQLite `data.sqlite3`，备用 AWS SSO 缓存 JSON 或 Kiro IDE profile），对于 Social 登录过期 Token 支持通过 `refreshToken` 端点静默自动刷新（ODIC 需带 `TokenType: SSO_OIDC`，Social 绝对不带 `TokenType`）。后端缓存 10 分钟。接入账号页（展示计划类型、已用/总 Credits、重置时间及 Free Trial 状态）和托盘 Orb 监控（水波水位与圆环）。
+DeepSeek Harness 保留官方余额接口。其他平台的会话监听独立于用量查询。
 
 **用量监听共享设置**（`switch/monitor_settings.rs`）：主窗口（账号页 + 侧栏版本号旁的设置弹窗）与托盘监控面板是两个独立 webview，共享状态放在后端并写入 `~/.agent-hub/usage-monitor.json`（重启保留）：刷新间隔（1–10 分钟，默认 5）、监控面板消息监听个数（6–12 条，默认 6）、当前选中 Agent、按 Agent 的监听启停（**缺省=停用**，只有用户在账号页手动打开才自动查询）。setter 返回完整快照、落盘并广播 `usage-monitor-settings-changed`，两端各自监听套用；选中 Agent 双向同步（托盘 tab 点击 ↔ 账号页 selectAgent，事件回环按相等值幂等终止）。启停按钮在账号页用量面板头部（刷新按钮旁，`ListeningToggle.vue`）；停用时面板内容收起为提示行，且账号页进入、托盘打开不再自动查询（手动刷新按钮仍可用）；托盘的 provider tab 直接隐藏被停用的 Agent（选中项被停用时回落到第一个仍启用的 tab，全部停用时显示固定空状态）。自动刷新只在"活跃面板"发生：账号页定时器要求主窗口可见（`document.visibilityState`），托盘定时器要求托盘窗口可见（浮动打开或吸附竖条均可），两侧间隔同为共享值。
 

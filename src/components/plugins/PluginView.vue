@@ -518,6 +518,8 @@ function togglePane(section: string) {
 <style scoped>
 .ah-plugin-view {
   min-height: 100%;
+  max-width: 85rem;
+  margin-inline: auto;
   padding: 20px 24px 24px;
   display: flex;
   flex-direction: column;
@@ -533,7 +535,7 @@ function togglePane(section: string) {
   align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 .ah-plugin-path-pill {
   display: inline-flex;
@@ -541,13 +543,13 @@ function togglePane(section: string) {
   gap: 5px;
   max-width: 280px;
   height: 24px;
-  padding: 0 8px 0 7px;
-  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--ink) 4%, transparent);
   border: 1px solid var(--hairline);
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   user-select: none;
@@ -559,30 +561,13 @@ function togglePane(section: string) {
   border-color: var(--border);
   color: var(--ink);
 }
-.ah-plugin-path-pill__folder {
-  color: var(--ink-3);
-  opacity: 0.65;
-  transition: opacity var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
-}
-.ah-plugin-path-pill:hover .ah-plugin-path-pill__folder {
-  opacity: 0.95;
-  color: var(--ink);
-}
+.ah-plugin-path-pill__folder,
 .ah-plugin-path-pill__copy {
-  opacity: 0;
-  width: 0;
-  margin-left: -5px;
-  transform: scale(0.7);
-  transition: opacity var(--dur-fast) var(--ease-soft),
-              width var(--dur-fast) var(--ease-soft),
-              margin-left var(--dur-fast) var(--ease-soft),
-              transform var(--dur-fast) var(--ease-soft);
+  color: var(--ink-3);
+  transition: color var(--dur-fast) var(--ease-soft);
 }
-.ah-plugin-path-pill:hover .ah-plugin-path-pill__copy {
-  opacity: 0.75;
-  width: 10.5px;
-  margin-left: 0;
-  transform: scale(1);
+.ah-plugin-path-pill:is(:hover, :focus-visible) .ah-plugin-path-pill__copy {
+  color: var(--accent);
 }
 .ah-plugin-shared-link {
   display: inline-flex;
@@ -594,7 +579,7 @@ function togglePane(section: string) {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -614,7 +599,7 @@ function togglePane(section: string) {
   background: color-mix(in srgb, var(--ink) 4%, transparent);
   border: 1px solid var(--hairline);
   color: var(--ink-4);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1;
   cursor: help;
   flex-shrink: 0;
@@ -650,14 +635,14 @@ function togglePane(section: string) {
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: var(--font-mono);
   padding: 0 7.5px;
   line-height: 1;
 }
 .ah-plugin-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
@@ -673,6 +658,15 @@ function togglePane(section: string) {
   transition: border-color var(--dur-base) var(--ease-soft),
               box-shadow var(--dur-base) var(--ease-soft);
 }
+/* A filtered table can contain just one row. Allow its open actions
+   menu to extend past the short table and pane. */
+.ah-plugin-pane:has(.ah-kebab-menu),
+:deep(.ah-embedded-view .ah-table-wrap:has(.ah-kebab-menu)) {
+  overflow: visible;
+}
+:deep(.ah-embedded-view .ah-table-wrap:has(.ah-kebab-menu) .ah-row:last-child) {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
 .ah-plugin-pane.is-collapsed {
   box-shadow: var(--shadow-mist);
 }
@@ -680,9 +674,11 @@ function togglePane(section: string) {
   border-color: var(--border);
 }
 .ah-plugin-pane__header {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   height: 48px;
   min-height: 48px;
-  padding: 0 16px;
+  padding: 0 12px 0 16px;
+  background: color-mix(in srgb, var(--surface) 55%, var(--sunken));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -700,14 +696,14 @@ function togglePane(section: string) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-md);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-4);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
   padding: 0;
   flex-shrink: 0;
 }
@@ -717,12 +713,12 @@ function togglePane(section: string) {
   color: var(--ink);
 }
 .ah-plugin-pane__chevron {
-  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform var(--dur-base) var(--ease-soft);
 }
 .ah-plugin-pane__chevron.is-collapsed {
   transform: rotate(-90deg);
 }
-.ah-plugin-pane__header h2 { font-size: 13.5px; font-weight: 600; line-height: 1.2; color: var(--ink); margin: 0; }
+.ah-plugin-pane__header h2 { font-size: 15px; font-weight: 600; line-height: 1.2; color: var(--ink); margin: 0; }
 .ah-plugin-pane__body { min-width: 0; border-top: 1px solid var(--hairline); }
 .ah-plugin-shared-agents {
   margin-top: 8px;
@@ -742,15 +738,15 @@ function togglePane(section: string) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2.5px 9px;
+  padding: 3px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
 }
 .ah-plugin-shared-agent-badge:hover {
   background: var(--hover);
@@ -768,19 +764,37 @@ function togglePane(section: string) {
 :deep(.ah-embedded-view) { padding: 0; }
 :deep(.ah-embedded-view .ah-view-content) { max-width: none; }
 :deep(.ah-embedded-view .ah-table-wrap) { border: 0; border-radius: 0; }
+/* Match the column starts across MCP and Skills. The description absorbs
+   the width change at the native minimum window of 800px. */
+.ah-plugin-pane__body {
+  --name-column: clamp(9rem, 29%, 20rem);
+  container-type: inline-size;
+}
+@supports (width: 1cqi) {
+  .ah-plugin-pane__body { --name-column: clamp(9rem, 29cqi, 20rem); }
+}
+:deep(.ah-embedded-view .ah-thead),
+:deep(.ah-embedded-view .ah-row) {
+  grid-template-columns: var(--name-column) minmax(0, 1fr) 4.5rem 2rem;
+  column-gap: 12px;
+  padding: 0 12px 0 16px;
+}
 :deep(.ah-embedded-view .ah-thead) {
-  height: 38px;
-  grid-template-columns: minmax(11rem, 1.35fr) minmax(12rem, 2.75fr) 5.25rem 2.25rem;
-  column-gap: 16px;
-  padding: 0 8px 0 16px;
+  height: 36px;
   background: var(--surface);
 }
 :deep(.ah-embedded-view .ah-row) {
-  min-height: 46px;
-  height: 46px;
-  grid-template-columns: minmax(11rem, 1.35fr) minmax(12rem, 2.75fr) 5.25rem 2.25rem;
-  column-gap: 16px;
-  padding: 0 8px 0 16px;
+  min-height: 44px;
+}
+:deep(.ah-embedded-view .ah-server-row) {
+  min-height: 44px;
+  padding-block: 8px;
+}
+:deep(.ah-embedded-view .ah-server-row > div) {
+  display: grid;
+  grid-template-columns: var(--name-column) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
 }
 :deep(.ah-embedded-view .ah-row__desc) {
   display: block;
@@ -814,7 +828,7 @@ function togglePane(section: string) {
   padding: 8px 12px;
   margin-bottom: 12px;
   background: var(--accent-soft);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-mid);
   border-radius: var(--radius-sm);
   color: var(--ink);
 }
@@ -822,7 +836,9 @@ function togglePane(section: string) {
   color: var(--accent);
 }
 .ah-plugin-search-banner__tag {
-  font-size: 11.5px;
+  max-width: 55%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
   color: var(--ink-2);
   background: var(--surface);
   border: 1px solid var(--hairline);
@@ -830,12 +846,12 @@ function togglePane(section: string) {
   border-radius: var(--radius-pill);
 }
 
-@media (max-width: 1050px) {
-  .ah-plugin-grid { flex: none; }
+@media (max-width: 900px) {
+  .ah-plugin-view { padding: 16px; }
 }
 @media (max-width: 720px) {
-  .ah-plugin-view { padding: 16px; }
   .ah-plugin-header { align-items: flex-start; flex-direction: column; gap: 10px; }
+  :deep(.ah-embedded-view .ah-server-row > div) { display: block; }
   :deep(.ah-embedded-view .ah-thead) { display: none; }
   :deep(.ah-embedded-view .ah-row) { grid-template-columns: 1fr auto; height: auto; min-height: 44px; padding: 10px 12px; }
 }

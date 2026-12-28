@@ -1,62 +1,67 @@
 /* ============================================================
-   Agent Hub — Glacier Frost Design System v3.0
-   晴雪微蓝 | 清澈透气 + 冰蓝微光 + 极夜星雪
+   Agent Hub — Stillbloom Courtyard Design System
+   暖白宣纸 + 深林墨绿 + 庭院暖金 | 温润纸感 + 松影灯金
    ============================================================ */
 
-/* ----- 1. Design Tokens: Glacier Frost Light (Default) ----- */
+/* ----- 1. Design Tokens: Stillbloom Courtyard Light (Default) ----- */
 :root,
 :root[data-theme="light"] {
-  /* Surfaces - Crisp winter snow paper & frosted glass */
-  --canvas:        #FAFCFF;
-  --surface:       #FFFFFF;
-  --surface-glass: rgba(255, 255, 255, 0.80);
-  --sunken:        #F2F6FC;
-  --hover:         #EAF2FC;
-  --active:        #DCEAF9;
+  color-scheme: light;
+  --nav-active: #1D4436;
+  --nav-on-active: #FFFEFA;
+  --control-line: #78877E;
+  --title-height: 44px;
+  /* Surfaces - Warm rice paper & courtyard parchment */
+  --canvas:        #FAF8F4;
+  --surface:       #FFFEFA;
+  --surface-glass: rgba(255, 254, 250, 0.84);
+  --sunken:        #F2EFE9;
+  --hover:         #ECE8DF;
+  --active:        #E3DED3;
 
-  /* Ink (Text) - Cool Glacial Slate */
-  --ink:           #0F172A;
-  --ink-2:         #334155;
-  --ink-3:         #64748B;
-  --ink-4:         #94A3B8;
+  /* Ink (Text) - Deep Pine Ink */
+  --ink:           #1A241E;
+  --ink-2:         #394840;
+  --ink-3:         #485D52;
+  --ink-4:         #53645B;
 
-  /* Accents - Glacier Blue & Frost Sky */
-  --accent:        #3B82F6;
-  --accent-soft:   rgba(59, 130, 246, 0.08);
-  --accent-mid:    rgba(59, 130, 246, 0.16);
-  --accent-strong: #2563EB;
-  --highlight:     #0EA5E9;
-  --highlight-soft: rgba(14, 165, 233, 0.09);
-  --highlight-mid:  rgba(14, 165, 233, 0.18);
-  --on-accent:     #FFFFFF;
-  --frost-border:  rgba(147, 197, 253, 0.45);
-  --frost-glow:    rgba(147, 197, 253, 0.24);
+  /* Accents - Deep Forest Pine & Courtyard Gold */
+  --accent:        #1D4436;
+  --accent-soft:   rgba(29, 68, 54, 0.09);
+  --accent-mid:    rgba(29, 68, 54, 0.17);
+  --accent-strong: #132E24;
+  --highlight:     #795615;
+  --highlight-soft: rgba(216, 171, 69, 0.14);
+  --highlight-mid:  rgba(216, 171, 69, 0.28);
+  --on-accent:     #FAF8F4;
+  --frost-border:  rgba(29, 68, 54, 0.26);
+  --frost-glow:    rgba(216, 171, 69, 0.22);
 
   /* Background atmosphere */
   --paper-grain:   none;
   --canvas-wash:   none;
 
   /* Semantic */
-  --success:       #10B981;
-  --success-soft:  rgba(16, 185, 129, 0.10);
-  --warning:       #D97706;
-  --warning-soft:  rgba(217, 119, 6, 0.10);
-  --danger:        #E11D48;
-  --danger-soft:   rgba(225, 29, 72, 0.09);
+  --success:       #236A4B;
+  --success-soft:  rgba(45, 125, 89, 0.10);
+  --warning:       #815009;
+  --warning-soft:  rgba(216, 171, 69, 0.15);
+  --danger:        #A6443A;
+  --danger-soft:   rgba(166, 68, 58, 0.10);
   /* Traffic-light dots (monitor capability + live status) */
-  --signal-red:    #F43F5E;
-  --signal-yellow: #EAB308;
-  --signal-green:  #10B981;
+  --signal-red:    #AC3F33;
+  --signal-yellow: #D8A028;
+  --signal-green:  #236A4B;
 
   /* Lines */
-  --hairline:      rgba(15, 41, 77, 0.07);
-  --border:        rgba(15, 41, 77, 0.11);
-  --border-strong: rgba(59, 130, 246, 0.28);
+  --hairline:      rgba(26, 36, 30, 0.08);
+  --border:        rgba(27, 59, 43, 0.14);
+  --border-strong: rgba(29, 68, 54, 0.28);
 
-  /* Shadows - Airy glacial diffusion */
-  --shadow-mist:  0 1px 2px rgba(15, 38, 72, 0.04), 0 1px 1px rgba(59, 130, 246, 0.02);
-  --shadow-soft:  0 6px 18px rgba(15, 38, 72, 0.06), 0 1px 3px rgba(59, 130, 246, 0.05);
-  --shadow-modal: 0 20px 50px rgba(15, 38, 72, 0.14), 0 0 0 1px rgba(147, 197, 253, 0.30);
+  /* Shadows - Soft warm courtyard diffusion */
+  --shadow-mist:  0 1px 3px rgba(27, 59, 46, 0.05), 0 1px 2px rgba(68, 58, 32, 0.03);
+  --shadow-soft:  0 6px 18px rgba(27, 59, 46, 0.08), 0 1px 3px rgba(68, 58, 32, 0.05);
+  --shadow-modal: 0 20px 50px rgba(27, 59, 46, 0.16), 0 0 0 1px rgba(27, 59, 46, 0.12);
 
   /* Radius - Smooth Modern Scale */
   --radius-xs:   6px;
@@ -86,98 +91,104 @@
   --ah-icon-chip-md: 36px;
   --ah-icon-chip-sm: 30px;
 
-  /* Avatar palette - Cool Winter Pastels */
-  --ah-avatar-1: #2563EB; --ah-avatar-2: #0D9488; --ah-avatar-3: #0284C7;
-  --ah-avatar-4: #6366F1; --ah-avatar-5: #4F46E5; --ah-avatar-6: #0891B2;
-  --ah-avatar-7: #059669; --ah-avatar-8: #DB2777;
-  --ah-avatar-1-bg: rgba(37, 99, 235, 0.10);  --ah-avatar-2-bg: rgba(13, 148, 136, 0.10);
-  --ah-avatar-3-bg: rgba(2, 132, 199, 0.10);  --ah-avatar-4-bg: rgba(99, 102, 241, 0.10);
-  --ah-avatar-5-bg: rgba(79, 70, 229, 0.10);  --ah-avatar-6-bg: rgba(8, 145, 178, 0.10);
-  --ah-avatar-7-bg: rgba(5, 150, 105, 0.10);  --ah-avatar-8-bg: rgba(219, 39, 119, 0.10);
+  /* Avatar palette - Botanical & Mineral */
+  --ah-avatar-1: #1D4436; --ah-avatar-2: #795615; --ah-avatar-3: #256B62;
+  --ah-avatar-4: #A6443A; --ah-avatar-5: #3B556E; --ah-avatar-6: #566B30;
+  --ah-avatar-7: #744560; --ah-avatar-8: #A85E2B;
+  --ah-avatar-1-bg: rgba(29, 68, 54, 0.11);   --ah-avatar-2-bg: rgba(148, 106, 26, 0.11);
+  --ah-avatar-3-bg: rgba(37, 107, 98, 0.11);  --ah-avatar-4-bg: rgba(166, 68, 58, 0.11);
+  --ah-avatar-5-bg: rgba(59, 85, 110, 0.11);  --ah-avatar-6-bg: rgba(86, 107, 48, 0.11);
+  --ah-avatar-7-bg: rgba(116, 69, 96, 0.11);  --ah-avatar-8-bg: rgba(168, 94, 43, 0.11);
 }
 
-/* ----- Polar Night Theme ----- */
+/* ----- Courtyard Pine Night Theme ----- */
 :root[data-theme="night"] {
-  --canvas:        #0B111E;
-  --surface:       #111A2B;
-  --surface-glass: rgba(17, 26, 43, 0.80);
-  --sunken:        #0E1625;
-  --hover:         rgba(147, 197, 253, 0.08);
-  --active:        rgba(147, 197, 253, 0.14);
+  color-scheme: dark;
+  --nav-active: #335C4C;
+  --control-line: #879E92;
+  --canvas:        #142923;
+  --surface:       #1D352D;
+  --surface-glass: rgba(29, 53, 45, 0.84);
+  --sunken:        #10221D;
+  --hover:         rgba(235, 232, 213, 0.07);
+  --active:        rgba(235, 232, 213, 0.13);
 
-  --ink:           #F1F5F9;
-  --ink-2:         #CBD5E1;
-  --ink-3:         #94A3B8;
-  --ink-4:         #64748B;
+  --ink:           #F6EED9;
+  --ink-2:         #DDD7C8;
+  --ink-3:         #C3D4CB;
+  --ink-4:         #ACC0B4;
 
-  --accent:        #60A5FA;
-  --accent-soft:   rgba(96, 165, 250, 0.13);
-  --accent-mid:    rgba(96, 165, 250, 0.24);
-  --accent-strong: #93C5FD;
-  --highlight:     #38BDF8;
-  --highlight-soft: rgba(56, 189, 248, 0.12);
-  --highlight-mid:  rgba(56, 189, 248, 0.24);
-  --on-accent:     #FFFFFF;
-  --frost-border:  rgba(96, 165, 250, 0.32);
-  --frost-glow:    rgba(56, 189, 248, 0.18);
+  --accent:        #EBC76E;
+  --accent-soft:   rgba(235, 199, 110, 0.13);
+  --accent-mid:    rgba(235, 199, 110, 0.24);
+  --accent-strong: #F6D98B;
+  --highlight:     #9AD0B5;
+  --highlight-soft: rgba(154, 208, 181, 0.13);
+  --highlight-mid:  rgba(154, 208, 181, 0.24);
+  --on-accent:     #152E26;
+  --frost-border:  rgba(235, 199, 110, 0.30);
+  --frost-glow:    rgba(235, 199, 110, 0.16);
 
   --paper-grain:   none;
   --canvas-wash:   none;
 
-  --success:       #34D399;
-  --success-soft:  rgba(52, 211, 153, 0.13);
-  --warning:       #FBBF24;
-  --warning-soft:  rgba(251, 191, 36, 0.13);
-  --danger:        #FB7185;
-  --danger-soft:   rgba(251, 113, 133, 0.13);
-  --signal-red:    #FB7185;
-  --signal-yellow: #FACC15;
-  --signal-green:  #34D399;
+  --success:       #6ECB9E;
+  --success-soft:  rgba(110, 203, 158, 0.14);
+  --warning:       #F2BE5C;
+  --warning-soft:  rgba(242, 190, 92, 0.14);
+  --danger:        #F69E91;
+  --danger-soft:   rgba(235, 133, 117, 0.14);
+  --signal-red:    #F69E91;
+  --signal-yellow: #F2C96B;
+  --signal-green:  #6ECB9E;
 
-  --hairline:      rgba(148, 184, 232, 0.10);
-  --border:        rgba(148, 184, 232, 0.16);
-  --border-strong: rgba(147, 197, 253, 0.32);
+  --hairline:      rgba(235, 232, 213, 0.10);
+  --border:        rgba(235, 232, 213, 0.16);
+  --border-strong: rgba(235, 199, 110, 0.34);
 
-  --shadow-mist:  0 1px 3px rgba(2, 6, 16, 0.35);
-  --shadow-soft:  0 6px 18px rgba(2, 6, 16, 0.45), 0 1px 3px rgba(2, 6, 16, 0.28);
-  --shadow-modal: 0 24px 56px rgba(2, 6, 16, 0.72), 0 0 0 1px rgba(96, 165, 250, 0.22);
+  --shadow-mist:  0 1px 3px rgba(4, 16, 10, 0.32);
+  --shadow-soft:  0 6px 18px rgba(4, 16, 10, 0.44), 0 1px 3px rgba(4, 16, 10, 0.26);
+  --shadow-modal: 0 24px 56px rgba(4, 16, 10, 0.68), 0 0 0 1px rgba(235, 199, 110, 0.20);
 
   /* Avatar night palette */
-  --ah-avatar-1: #60A5FA; --ah-avatar-2: #2DD4BF; --ah-avatar-3: #38BDF8;
-  --ah-avatar-4: #818CF8; --ah-avatar-5: #A78BFA; --ah-avatar-6: #22D3EE;
-  --ah-avatar-7: #34D399; --ah-avatar-8: #F472B6;
-  --ah-avatar-1-bg: rgba(96, 165, 250, 0.16);  --ah-avatar-2-bg: rgba(45, 212, 191, 0.16);
-  --ah-avatar-3-bg: rgba(56, 189, 248, 0.16);  --ah-avatar-4-bg: rgba(129, 140, 248, 0.16);
-  --ah-avatar-5-bg: rgba(167, 139, 250, 0.16); --ah-avatar-6-bg: rgba(34, 211, 238, 0.16);
-  --ah-avatar-7-bg: rgba(52, 211, 153, 0.16);  --ah-avatar-8-bg: rgba(244, 114, 182, 0.16);
+  --ah-avatar-1: #EBC76E; --ah-avatar-2: #8AC7A8; --ah-avatar-3: #6EC4B8;
+  --ah-avatar-4: #F69E91; --ah-avatar-5: #89B0CE; --ah-avatar-6: #A7C978;
+  --ah-avatar-7: #C99AB5; --ah-avatar-8: #E5A16E;
+  --ah-avatar-1-bg: rgba(235, 199, 110, 0.16); --ah-avatar-2-bg: rgba(138, 199, 168, 0.16);
+  --ah-avatar-3-bg: rgba(110, 196, 184, 0.16); --ah-avatar-4-bg: rgba(235, 133, 117, 0.16);
+  --ah-avatar-5-bg: rgba(137, 176, 206, 0.16); --ah-avatar-6-bg: rgba(167, 201, 120, 0.16);
+  --ah-avatar-7-bg: rgba(201, 154, 181, 0.16); --ah-avatar-8-bg: rgba(229, 161, 110, 0.16);
 }
 
 /* System dark mode auto */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
-    --canvas: #0B111E; --surface: #111A2B; --surface-glass: rgba(17, 26, 43, 0.80); --sunken: #0E1625;
-    --hover: rgba(147, 197, 253, 0.08); --active: rgba(147, 197, 253, 0.14);
-    --ink: #F1F5F9; --ink-2: #CBD5E1; --ink-3: #94A3B8; --ink-4: #64748B;
-    --accent: #60A5FA; --accent-soft: rgba(96,165,250,.13); --accent-mid: rgba(96,165,250,.24);
-    --accent-strong: #93C5FD; --highlight: #38BDF8; --highlight-soft: rgba(56,189,248,.12);
-    --highlight-mid: rgba(56,189,248,.24); --on-accent: #FFFFFF;
-    --frost-border: rgba(96,165,250,.32); --frost-glow: rgba(56,189,248,.18);
+    color-scheme: dark;
+    --nav-active: #335C4C;
+    --control-line: #879E92;
+    --canvas: #142923; --surface: #1D352D; --surface-glass: rgba(29, 53, 45, 0.84); --sunken: #10221D;
+    --hover: rgba(235, 232, 213, 0.07); --active: rgba(235, 232, 213, 0.13);
+    --ink: #F6EED9; --ink-2: #DDD7C8; --ink-3: #C3D4CB; --ink-4: #ACC0B4;
+    --accent: #EBC76E; --accent-soft: rgba(235,199,110,.13); --accent-mid: rgba(235,199,110,.24);
+    --accent-strong: #F6D98B; --highlight: #9AD0B5; --highlight-soft: rgba(154,208,181,.13);
+    --highlight-mid: rgba(154,208,181,.24); --on-accent: #152E26;
+    --frost-border: rgba(235,199,110,.30); --frost-glow: rgba(235,199,110,.16);
     --paper-grain: none;
     --canvas-wash: none;
-    --success: #34D399; --success-soft: rgba(52,211,153,.13);
-    --warning: #FBBF24; --warning-soft: rgba(251,191,36,.13);
-    --danger: #FB7185; --danger-soft: rgba(251,113,133,.13);
-    --signal-red: #FB7185; --signal-yellow: #FACC15; --signal-green: #34D399;
-    --hairline: rgba(148,184,232,.10); --border: rgba(148,184,232,.16); --border-strong: rgba(147,197,253,.32);
-    --shadow-mist: 0 1px 3px rgba(2,6,16,.35); --shadow-soft: 0 6px 18px rgba(2,6,16,.45),0 1px 3px rgba(2,6,16,.28);
-    --shadow-modal: 0 24px 56px rgba(2,6,16,.72),0 0 0 1px rgba(96,165,250,.22);
-    --ah-avatar-1: #60A5FA; --ah-avatar-2: #2DD4BF; --ah-avatar-3: #38BDF8;
-    --ah-avatar-4: #818CF8; --ah-avatar-5: #A78BFA; --ah-avatar-6: #22D3EE;
-    --ah-avatar-7: #34D399; --ah-avatar-8: #F472B6;
-    --ah-avatar-1-bg: rgba(96,165,250,.16);  --ah-avatar-2-bg: rgba(45,212,191,.16);
-    --ah-avatar-3-bg: rgba(56,189,248,.16);  --ah-avatar-4-bg: rgba(129,140,248,.16);
-    --ah-avatar-5-bg: rgba(167,139,250,.16); --ah-avatar-6-bg: rgba(34,211,238,.16);
-    --ah-avatar-7-bg: rgba(52,211,153,.16);  --ah-avatar-8-bg: rgba(244,114,182,.16);
+    --success: #6ECB9E; --success-soft: rgba(110,203,158,.14);
+    --warning: #F2BE5C; --warning-soft: rgba(242,190,92,.14);
+    --danger: #F69E91; --danger-soft: rgba(235,133,117,.14);
+    --signal-red: #F69E91; --signal-yellow: #F2C96B; --signal-green: #6ECB9E;
+    --hairline: rgba(235,232,213,.10); --border: rgba(235,232,213,.16); --border-strong: rgba(235,199,110,.34);
+    --shadow-mist: 0 1px 3px rgba(4,16,10,.32); --shadow-soft: 0 6px 18px rgba(4,16,10,.44),0 1px 3px rgba(4,16,10,.26);
+    --shadow-modal: 0 24px 56px rgba(4,16,10,.68),0 0 0 1px rgba(235,199,110,.20);
+    --ah-avatar-1: #EBC76E; --ah-avatar-2: #8AC7A8; --ah-avatar-3: #6EC4B8;
+    --ah-avatar-4: #F69E91; --ah-avatar-5: #89B0CE; --ah-avatar-6: #A7C978;
+    --ah-avatar-7: #C99AB5; --ah-avatar-8: #E5A16E;
+    --ah-avatar-1-bg: rgba(235,199,110,.16); --ah-avatar-2-bg: rgba(138,199,168,.16);
+    --ah-avatar-3-bg: rgba(110,196,184,.16); --ah-avatar-4-bg: rgba(235,133,117,.16);
+    --ah-avatar-5-bg: rgba(137,176,206,.16); --ah-avatar-6-bg: rgba(167,201,120,.16);
+    --ah-avatar-7-bg: rgba(201,154,181,.16); --ah-avatar-8-bg: rgba(229,161,110,.16);
   }
 }
 
@@ -190,7 +201,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
+  height: 32px;
   padding: 0 12px;
   font-size: 13px;
   font-weight: 500;
@@ -207,19 +218,18 @@
     border-color var(--dur-fast) var(--ease-soft),
     box-shadow var(--dur-fast) var(--ease-soft);
 }
-.btn:active:not(:disabled) { filter: brightness(.96); transform: translateY(0.5px); }
+.btn:active:not(:disabled) { filter: brightness(.93); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
 
 .btn-primary {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff) 0%, var(--accent) 100%);
+  background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: var(--shadow-mist);
 }
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
+  background: var(--accent-strong);
   border-color: var(--accent-strong);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .btn-secondary {
@@ -246,9 +256,9 @@
   color: var(--danger);
   border-color: var(--border);
 }
-.btn-danger:hover:not(:disabled) { color: #fff; border-color: var(--danger); background: var(--danger); }
+.btn-danger:hover:not(:disabled) { color: var(--on-accent); border-color: var(--danger); background: var(--danger); }
 
-.btn-sm { height: 26px; padding: 0 10px; font-size: 12px; border-radius: var(--radius-xs); }
+.btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: var(--radius-xs); }
 .btn-icon { width: 28px; padding: 0; }
 
 
@@ -272,7 +282,6 @@
   gap: 12px;
   transition: border-color var(--dur-base) var(--ease-soft), box-shadow var(--dur-base) var(--ease-soft);
 }
-.ah-kpi:hover { border-color: var(--frost-border); box-shadow: var(--shadow-soft); }
 .ah-kpi__chip {
   flex-shrink: 0;
   width: 40px; height: 40px;
@@ -363,7 +372,7 @@
   background: var(--sunken);
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
-  font-size: 11px; color: var(--ink-3);
+  font-size: 12px; color: var(--ink-3);
 }
 .ah-version-chip--hero {
   padding: 2px 8px;
@@ -383,9 +392,17 @@
   color: var(--ink-4);
   cursor: pointer; border: none; background: transparent;
   transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
-  opacity: 0;
 }
-.ah-row:hover .ah-kebab { opacity: 1; }
+.ah-row:focus-within { background: var(--accent-soft); }
+.ah-row:has(input:checked) { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.ah-row__name input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.ah-row:hover .ah-kebab, .ah-kebab:focus-visible { color: var(--accent); }
 .ah-kebab:hover { background: var(--hover); color: var(--ink-2); }
 
 /* Kebab dropdown */
@@ -416,6 +433,7 @@
   background: none; border: none; cursor: pointer;
   transition: background var(--dur-fast) var(--ease-soft);
 }
+.ah-kebab-item:focus-visible { outline-offset: -3px; }
 .ah-kebab-item:hover { background: var(--hover); color: var(--ink); }
 .ah-kebab-item.danger { color: var(--danger); }
 .ah-kebab-item.danger:hover { background: var(--danger-soft); }
@@ -439,7 +457,7 @@
 .ah-folder-header:hover { background: var(--hover); }
 .ah-folder-arrow {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 12px; color: var(--ink-4); font-size: 10px;
+  width: 12px; color: var(--ink-4); font-size: 12px;
 }
 .ah-folder-name { color: var(--ink); font-weight: 600; }
 .ah-folder-count { color: var(--ink-4); font-size: 12px; font-family: var(--font-mono); }
@@ -484,6 +502,7 @@
   margin-bottom: 20px;
 }
 .ah-hero__title {
+  overflow-wrap: anywhere;
   font-family: var(--font-sans); font-size: 24px; font-weight: 600;
   color: var(--ink); letter-spacing: -0.015em; line-height: 1.25; margin-bottom: 8px;
 }
@@ -598,7 +617,7 @@
   align-items: center;
   gap: 6px;
   height: 32px;
-  max-width: 18rem;
+  max-width: min(18rem, 31vw);
   padding: 0 10px;
   background: var(--surface);
   color: var(--ink-2);
@@ -644,7 +663,7 @@
   height: 17px;
   padding: 0 4px;
   border-radius: var(--radius-pill);
-  font-size: 10.5px;
+  font-size: 12px;
   font-family: var(--font-mono);
   font-weight: 600;
   background: var(--accent-soft);
@@ -760,6 +779,8 @@
 }
 .ah-file-viewer__header {
   display: flex; align-items: center; justify-content: space-between;
+  min-height: 32px;
+  padding-right: min(19rem, 55%);
   margin: 0 0 8px;
 }
 .ah-file-viewer__path {
@@ -782,7 +803,7 @@
   padding: 14px 16px;
   transition: box-shadow var(--dur-base) var(--ease-soft), border-color var(--dur-base) var(--ease-soft);
 }
-.ah-card:hover { border-color: var(--frost-border); box-shadow: var(--shadow-soft); }
+.ah-card.switch-card:hover { border-color: var(--frost-border); box-shadow: var(--shadow-soft); }
 .ah-card.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-mid);
@@ -807,12 +828,12 @@
 }
 .ah-server-row:last-child { border-bottom: none; }
 .ah-server-row:hover { background: var(--hover); }
-.ah-server-row__name { font-weight: 500; color: var(--ink); }
+.ah-server-row__name { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
 .ah-server-row__summary {
   min-width: 0;
   max-width: 100%;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--ink-3);
   /* Long command paths wrap to at most 2 lines instead of a hard ellipsis */
@@ -826,10 +847,9 @@
 .ah-server-row__chevron {
   flex-shrink: 0;
   color: var(--ink-4);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-soft);
+  transition: color var(--dur-fast) var(--ease-soft);
 }
-.ah-server-row:hover .ah-server-row__chevron { opacity: 1; }
+.ah-server-row:hover .ah-server-row__chevron { color: var(--accent); }
 
 /* Config editor textarea */
 .ah-config-editor {
@@ -885,7 +905,7 @@
   border: 1px solid var(--hairline);
   border-radius: var(--radius-xs);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.06em;
   color: var(--ink-4);
   pointer-events: none;
@@ -931,11 +951,11 @@
 .ah-session-card__meta { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
 .ah-session-card__model {
   background: var(--accent-soft); color: var(--accent);
-  padding: 1px 8px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 500;
+  padding: 1px 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 500;
 }
 .ah-session-card__tokens {
   background: var(--highlight-soft); color: var(--highlight);
-  padding: 1px 8px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 500;
+  padding: 1px 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 500;
 }
 
 
@@ -969,7 +989,7 @@
   width: 16px;
   height: 16px;
   margin: 0;
-  border: 1.5px solid var(--border-strong);
+  border: 1.5px solid var(--control-line);
   border-radius: 5px;
   background: var(--surface);
   color: var(--on-accent);
@@ -1001,7 +1021,7 @@
   white-space: nowrap;
 }
 .ah-filter-bar__label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-4);
   white-space: nowrap;
 }
@@ -1043,7 +1063,7 @@
    § 14. Sidebar
    ============================================================ */
 .ah-sidebar {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--sunken) 94%, var(--accent) 6%) 0%, var(--sunken) 52%, var(--canvas) 100%);
+  background: var(--sunken);
   border-right: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
@@ -1058,7 +1078,8 @@
 .ah-sidebar__header {
   /* Fixed height shared with .ah-toolbar so the hairlines under both top
      bars sit on the same line. Strictly follows 4px/8px design grid. */
-  height: 40px;
+  height: var(--title-height);
+  flex: none;
   padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--hairline);
   display: flex; align-items: center; justify-content: space-between;
@@ -1082,26 +1103,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  min-width: 20px;
+  height: 28px;
+  min-width: 28px;
   color: var(--ink-3);
   padding: 0 4px;
   border-radius: var(--radius-xs);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   border: none; background: transparent;
   transition: color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft);
 }
-.ah-sidebar__header-btn svg { display: block; }
+.ah-sidebar__header-btn svg { display: block; width: 15px; height: 15px; }
 .ah-sidebar__header-btn:hover { color: var(--ink); background: var(--hover); }
 
 /* Platform List */
-.ah-platform-list { padding: 6px 8px; }
+.ah-platform-list { padding: 8px; scroll-padding-block: 6px; }
 .ah-platform-item {
   width: 100%;
   text-align: left;
-  padding: 6px 9px;
+  padding: 6px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
@@ -1109,23 +1130,27 @@
   transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft), box-shadow var(--dur-fast) var(--ease-soft), opacity var(--dur-fast) var(--ease-soft);
   color: var(--ink);
   font-weight: 500;
-  margin-bottom: 1px;
+  min-height: 36px;
 }
 .ah-platform-item:hover { background: var(--hover); color: var(--ink); }
 .ah-platform-item.is-active {
   background: var(--surface);
-  border-color: var(--frost-border);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
+  border-color: var(--border);
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent);
 }
 .ah-platform-item.is-active .ah-platform-item__name { font-weight: 600; }
 .ah-platform-item__name {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-.ah-platform-item__count { font-size: 12px; color: var(--ink-3); }
+.ah-platform-item__count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
 .ah-platform-item__label {
   min-width: 0;
   display: inline-flex;
@@ -1169,13 +1194,13 @@
   background: var(--accent-soft);
   padding: 1px 6px;
   border-radius: var(--radius-pill);
-  font-size: 11px;
+  font-size: 12px;
 }
 .ah-search-clear-btn {
   position: absolute;
   right: 8px;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1197,7 +1222,8 @@
    ============================================================ */
 .ah-toolbar {
   /* Same fixed height as .ah-sidebar__header: their bottom hairlines align. */
-  height: 40px;
+  height: var(--title-height);
+  flex: none;
   background: var(--surface-glass);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -1211,6 +1237,7 @@
   -webkit-user-select: none;
 }
 .ah-toolbar__back {
+  flex: none;
   display: flex; align-items: center; gap: 4px;
   font-size: 13px; color: var(--ink-3);
   padding: 0 8px;
@@ -1222,11 +1249,13 @@
 }
 .ah-toolbar__back:hover { color: var(--ink); background: var(--hover); }
 .ah-toolbar__breadcrumb {
-  font-family: var(--font-sans);
-  font-size: 13px; font-weight: 500; color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
   line-height: 20px;
-  display: inline-flex;
-  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ah-toolbar .btn-sm {
   height: 28px;
@@ -1241,7 +1270,7 @@
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 8px;
   background: var(--accent-soft); color: var(--accent);
-  border-radius: 999px; font-size: 11px; font-weight: 500;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
   line-height: 1.2;
   flex-shrink: 0;
 }
@@ -1276,7 +1305,7 @@
   position: fixed; inset: 0;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  background: rgba(15, 28, 52, 0.28);
+  background: rgba(16, 30, 24, 0.34);
   display: flex; align-items: center; justify-content: center;
   z-index: 50;
   animation: fadeIn var(--dur-fast) var(--ease-out);
@@ -1456,6 +1485,8 @@
   background: var(--accent-mid);
   color: var(--ink);
 }
+a:focus-visible,
+summary:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -1463,7 +1494,6 @@ textarea:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: var(--radius-xs);
 }
 button:focus:not(:focus-visible),
 input:focus:not(:focus-visible),
@@ -1543,7 +1573,7 @@ button:active:not(:disabled) {
   justify-content: flex-start;
 }
 .ah-msg__hint {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--ink-3);
 }
@@ -1552,14 +1582,14 @@ button:active:not(:disabled) {
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.3;
   color: var(--ink-4);
   background: transparent;
   border: 1px solid transparent;
   border-radius: 5px;
   cursor: pointer;
-  opacity: 0.75;
+  min-height: 24px;
   transition: opacity var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
 }
 .ah-msg__copy-btn:hover {
@@ -1571,7 +1601,7 @@ button:active:not(:disabled) {
 .ah-msg__content {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.7;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -1745,28 +1775,29 @@ button:active:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   color: var(--ink-3);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.1));
+  box-shadow: var(--shadow-mist);
   cursor: pointer;
   backdrop-filter: blur(8px);
-  transition: all var(--dur-fast) var(--ease-soft);
+  transition: color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft);
 }
 .ah-session-floating-search-btn:hover {
   color: var(--ink);
   border-color: var(--border-hover, var(--border));
   background: var(--hover);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.15));
+  box-shadow: var(--shadow-soft);
 }
 .ah-vscode-find-widget {
-  position: absolute;
-  top: 8px;
-  right: 16px;
+  position: relative;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 0 8px auto;
   z-index: 30;
   display: flex;
   align-items: center;
@@ -1775,14 +1806,20 @@ button:active:not(:disabled) {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.3));
+  box-shadow: var(--shadow-soft);
+}
+
+/* Keep hits at the top of the scrolling transcript clear of the
+   expanded search bar (40px high plus its 8px gutter). */
+.ah-vscode-find-widget ~ .ah-msg-list {
+  height: calc(100% - 48px);
 }
 
 .ah-vscode-find-input-box {
   display: flex;
   align-items: center;
   min-width: 220px;
-  height: 26px;
+  height: 30px;
   padding: 0 4px 0 8px;
   background: var(--sunken);
   border: 1px solid var(--border);
@@ -1791,6 +1828,7 @@ button:active:not(:disabled) {
 }
 .ah-vscode-find-input-box:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-mid);
 }
 .ah-vscode-find-input-box.is-invalid {
   border-color: var(--danger) !important;
@@ -1832,10 +1870,10 @@ button:active:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 19px;
+  min-width: 24px;
+  height: 24px;
   padding: 0 3px;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
   font-weight: 500;
   line-height: 1;
@@ -1858,7 +1896,7 @@ button:active:not(:disabled) {
 }
 
 .ah-vscode-find-counter {
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: var(--font-mono);
   color: var(--ink-3);
   padding: 0 4px;
@@ -1877,8 +1915,8 @@ button:active:not(:disabled) {
 .ah-vscode-find-btn {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   color: var(--ink-3);
   background: transparent;
@@ -1909,7 +1947,7 @@ button:active:not(:disabled) {
 
 /* Search Highlights */
 mark.ah-search-match {
-  background: rgba(234, 179, 8, 0.35);
+  background: var(--highlight-mid);
   color: inherit;
   padding: 0.5px 2px;
   border-radius: 4px;
@@ -1955,3 +1993,8 @@ mark.ah-search-match--current {
   max-height: calc(12px * 1.45 * var(--tooltip-max-lines, 12) + 14px + 2px);
 }
 .ah-tooltip.is-visible { opacity: 0.96; }
+/* Once armed, the confirmation text replaces the original hover hint.
+   Keep that hint from obscuring the inline explanation below the button. */
+body:has(.session-card__delete.is-confirming:hover) > .ah-tooltip {
+  visibility: hidden;
+}

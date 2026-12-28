@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { Activity, BarChart3, Blend, CreditCard, Maximize2, Minimize2, RefreshCw, Timer, X } from 'lucide-vue-next'
+import { Activity, BarChart3, Blend, Maximize2, Minimize2, RefreshCw, Timer, X } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
 import AppToast from '@/components/layout/AppToast.vue'
@@ -9,7 +9,6 @@ import {
   isTauri,
   getAntigravitySessionMonitorSnapshot,
   getClaudeSessionMonitorSnapshot,
-  getClaudeUsage,
   getCodexSessionMonitorSnapshot,
   getCodexTrayUsage,
   getCursorSessionMonitorSnapshot,
@@ -18,7 +17,6 @@ import {
   getOmpSessionMonitorSnapshot,
   getKimiSessionMonitorSnapshot,
   getKiroSessionMonitorSnapshot,
-  getKiroUsage,
   markSessionMonitorSessionRead,
   getQwenSessionMonitorSnapshot,
   getWorkbuddySessionMonitorSnapshot,
@@ -38,10 +36,7 @@ import {
   setUsageTrayOverlay,
 } from '@/lib/api'
 import type {
-  ClaudeUsage,
   CodexTraySnapshot,
-  KiroUsage,
-  ResetCreditEntry,
   UsageMonitorSettings,
   UsageProviderAvailability,
   UsageWindow,
@@ -57,25 +52,19 @@ import { compactSessionPreview } from '@/lib/session-display'
 
 const { t, locale } = useI18n()
 const { showToast } = useToast()
-type UsageProvider = 'codex' | 'claude-code' | 'kiro'
+type UsageProvider = 'codex'
 const selectedProvider = ref<UsageProvider>(preferredProviderFromAccounts())
 const availability = ref<UsageProviderAvailability | null>(null)
 const snapshot = ref<CodexTraySnapshot | null>(null)
-const claudeUsage = ref<ClaudeUsage | null>(null)
-const kiroUsage = ref<KiroUsage | null>(null)
 // The real tray window starts hidden and compact. Defaulting to loading avoids
 // a flash of the empty-state layout before the first tray-click event arrives.
 const providerLoading = ref<Record<UsageProvider, boolean>>({
   codex: false,
-  'claude-code': false,
-  kiro: false,
 })
 const loading = computed(() => providerLoading.value[selectedProvider.value])
 const compactLoading = ref(isTauri)
 const providerErrors = ref<Record<UsageProvider, string | null>>({
   codex: null,
-  'claude-code': null,
-  kiro: null,
 })
 const error = computed(() => providerErrors.value[selectedProvider.value])
 const errorMessage = computed(() => error.value?.trim() || t('tray.failed_hint'))
@@ -83,15 +72,11 @@ const errorMessage = computed(() => error.value?.trim() || t('tray.failed_hint')
 // next to the refresh/pin buttons (no footer row needed).
 const lastQueryAt = computed(() => {
   if (selectedProvider.value === 'codex') return snapshot.value?.last_query_at ?? null
-  if (selectedProvider.value === 'claude-code') return claudeUsage.value?.fetched_at ?? null
-  if (selectedProvider.value === 'kiro') return kiroUsage.value?.fetched_at ?? null
   return null
 })
 const loginUnavailable = ref(false)
 const queriedProviders = ref<Record<UsageProvider, boolean>>({
   codex: false,
-  'claude-code': false,
-  kiro: false,
 })
 const unlisteners: UnlistenFn[] = []
 // Compact tray layout: ring-only usage, short labels, no opacity control.
@@ -109,14 +94,8 @@ const SHOW_MINI_TOGGLE = false
 if (!SHOW_MINI_TOGGLE && miniMode.value) setMiniMode(false)
 const refreshSequences: Record<UsageProvider, number> = {
   codex: 0,
-  'claude-code': 0,
-  kiro: 0,
 }
 let resizeSequence = 0
-// Keep in sync with the .reset-credit-popover transition duration: the native
-// window only shrinks again once the close fade has finished.
-const RESET_CREDIT_FADE_MS = 160
-
 // --- Mini monitor strip ---------------------------------------------------
 // Same data the Monitor tab shows (backend snapshots + change events), but
 // reduced to one line per session: status dot + agent + user question.
@@ -265,7 +244,6 @@ function handleTrayClosed() {
   trayVisible.value = false
   stopRelativeClock()
   clearNativeMonitorHover()
-  collapseResetCredit(true)
 }
 
 function handleDocumentVisibilityChange() {
@@ -523,23 +501,23 @@ function clearHoveredMonitorRow(row: AgentSessionState) {
 const OPACITY_MIN = 70
 const OPACITY_MAX = 100
 const OPACITY_STORAGE_KEY = 'ah-tray-opacity'
-const storedOpacity = Number(localStorage.getItem(OPACITY_STORAGE_KEY))
+const storedOpacity = Number(localStorage.getItem(OPACITY_STORAGE_KEY)?.trim() || OPACITY_MAX)
 const panelOpacity = ref(
   Number.isFinite(storedOpacity)
     ? Math.min(OPACITY_MAX, Math.max(OPACITY_MIN, Math.round(storedOpacity)))
-    : 100,
+    : OPACITY_MAX,
 )
 
 const USAGE_HIDDEN_KEY = 'ah-tray-usage-hidden'
 const MONITOR_HIDDEN_KEY = 'ah-tray-monitor-hidden'
-const PROVIDER_ORDER: UsageProvider[] = ['codex', 'claude-code', 'kiro']
+const PROVIDER_ORDER: UsageProvider[] = ['codex']
 
 function loadUsageHidden(): boolean {
   const flag = localStorage.getItem(USAGE_HIDDEN_KEY)
   if (flag !== null) return flag === '1'
   try {
     const legacy = JSON.parse(localStorage.getItem('ah-tray-hidden-usage') ?? '[]')
-    return Array.isArray(legacy) && legacy.length >= PROVIDER_ORDER.length
+    return Array.isArray(legacy) && PROVIDER_ORDER.every(id => legacy.includes(id))
   } catch {
     return false
   }
@@ -722,22 +700,15 @@ type WindowTone = OrbTone
 type TrayUsageWindow = OrbWindow
 
 function preferredProviderFromAccounts(): UsageProvider {
-  const stored = localStorage.getItem('ah-switch-agent')
-  if (stored === 'claude-code') return 'claude-code'
-  if (stored === 'kiro') return 'kiro'
   return 'codex'
 }
 
 function providerAvailable(provider: UsageProvider, status: UsageProviderAvailability) {
-  if (provider === 'codex') return status.codex
-  if (provider === 'claude-code') return status.claude_code
-  return Boolean(status.kiro)
+  return provider === 'codex' && status.codex
 }
 
 const PROVIDER_LABELS: Record<UsageProvider, string> = {
   codex: 'Codex',
-  'claude-code': 'Claude Code',
-  kiro: 'Kiro',
 }
 function providerLabel(provider: UsageProvider) {
   return PROVIDER_LABELS[provider]
@@ -792,72 +763,12 @@ const usageWindows = computed<TrayUsageWindow[]>(() => {
   }))
 })
 
-// Claude's OAuth usage endpoint returns the same 5h + weekly window pair.
-const claudeWindows = computed<TrayUsageWindow[]>(() => {
-  const windows = (claudeUsage.value?.usage_windows ?? [])
-    .filter(window => window.window_seconds > 0)
-    .sort((left, right) => left.window_seconds - right.window_seconds)
-    .filter((window, index, all) => index === 0 || window.window_seconds !== all[index - 1].window_seconds)
-
-  return windows.map(window => ({
-    key: String(window.window_seconds),
-    label: windowLabel(window.window_seconds),
-    tone: windowTone(window.window_seconds),
-    window,
-  }))
-})
-
-const resetCards = computed<ResetCreditEntry[]>(() => {  const detailed = snapshot.value?.reset_credits
-  const available = (detailed?.credits ?? [])
-    .filter(credit => credit.status === 'available')
-    .sort((left, right) => {
-      const leftTime = left.expires_at ? new Date(left.expires_at).getTime() : Number.MAX_SAFE_INTEGER
-      const rightTime = right.expires_at ? new Date(right.expires_at).getTime() : Number.MAX_SAFE_INTEGER
-      return leftTime - rightTime
-    })
-  if (available.length) return available
-
-  const count = detailed?.available_count
-    ?? snapshot.value?.usage.reset_credits?.available_count
-    ?? 0
-  return Array.from({ length: count }, (_, index) => ({
-    status: 'available',
-    expires_at: index === 0 ? detailed?.next_expires_at ?? null : null,
-    granted_at: null,
-    title: null,
-  }))
-})
-// Six credits (the tray's own ceiling) laid out two per row: three rows fit the
-// popover inside the panel even when the panel is at its shortest, i.e. with
-// the monitor strip hidden — no window resize, no scrolling. Anything beyond
-// six collapses into the "and N more" line.
-const visibleResetCards = computed(() => resetCards.value.slice(0, 6))
-
-// Kiro exposes monthly credits via usage_windows.
-const kiroWindows = computed<TrayUsageWindow[]>(() => {
-  const windows = (kiroUsage.value?.usage_windows ?? [])
-    .filter(window => window.window_seconds > 0)
-    .sort((left, right) => left.window_seconds - right.window_seconds)
-    .filter((window, index, all) => index === 0 || window.window_seconds !== all[index - 1].window_seconds)
-
-  return windows.map(window => ({
-    key: String(window.window_seconds),
-    label: windowLabel(window.window_seconds),
-    tone: windowTone(window.window_seconds),
-    window,
-  }))
-})
-
 /** Docked strip usage bars: up to two smallest quota windows of the visible
  *  provider (5h first, then 7d), drawn as slim vertical bars side by side —
  *  first bar tank-green like the orb's water, second accent-blue like the
  *  ring. Bar height is the quota remaining. */
 const stripUsageBars = computed<{ percent: number }[]>(() => {
-  const windows = selectedProvider.value === 'codex'
-    ? usageWindows.value
-    : selectedProvider.value === 'claude-code'
-      ? claudeWindows.value
-      : kiroWindows.value
+  const windows = usageWindows.value
   return windows.slice(0, 2).map(entry => ({
     percent: Math.min(100, Math.max(0, entry.window.remaining_percent)),
   }))
@@ -1029,36 +940,6 @@ const TRAY_NORMAL_WIDTH = 400
 const TRAY_MINI_WIDTH = 160
 
 const panelRef = ref<HTMLElement | null>(null)
-// The reset-credit popover opens upward from its trigger and always stays
-// inside the panel's own height — opening it never resizes the window.
-const resetCreditOpen = ref(false)
-let resetCreditCloseTimer: ReturnType<typeof setTimeout> | undefined
-
-function openResetCredit() {
-  if (resetCreditCloseTimer) {
-    clearTimeout(resetCreditCloseTimer)
-    resetCreditCloseTimer = undefined
-  }
-  resetCreditOpen.value = true
-}
-
-/** Closing waits out the fade so re-entering the trigger does not flicker. */
-function collapseResetCredit(immediate = false) {
-  if (resetCreditCloseTimer) {
-    clearTimeout(resetCreditCloseTimer)
-    resetCreditCloseTimer = undefined
-  }
-  if (!resetCreditOpen.value) return
-  if (immediate) {
-    resetCreditOpen.value = false
-    return
-  }
-  resetCreditCloseTimer = setTimeout(() => {
-    resetCreditCloseTimer = undefined
-    resetCreditOpen.value = false
-  }, RESET_CREDIT_FADE_MS)
-}
-
 // Measure the rendered panel instead of maintaining per-state height
 // constants: the window always fits the content exactly, so footer rows
 // (e.g. last-query time) can never be clipped by the sections above.
@@ -1076,7 +957,7 @@ async function applyContentHeight() {
   const width = miniMode.value ? TRAY_MINI_WIDTH : TRAY_NORMAL_WIDTH
   // Measure at the TARGET width, not the window's current width: after a
   // mini↔normal switch the native window is still at the old width, and
-  // content (legend rows, credit chips) wraps taller at the narrow width —
+  // content (legend rows) wraps taller at the narrow width —
   // measuring there leaves dead space at the bottom once the window widens.
   panel.style.width = `${width}px`
   // Force synchronous layout at natural height, then restore before paint.
@@ -1095,7 +976,7 @@ async function applyContentHeight() {
 // timing. This covers cached tab switches as well as the moment fresh data
 // replaces the compact loading view.
 watch(
-  [selectedProvider, snapshot, claudeUsage, kiroUsage, error, loginUnavailable, compactLoading],
+  [selectedProvider, snapshot, error, loginUnavailable, compactLoading],
   () => {
     if (!compactLoading.value) void applyContentHeight()
   },
@@ -1163,71 +1044,6 @@ function formatLastQuery(value: number | string) {
   return t('tray.last_query', { time: formatDate(value) })
 }
 
-// Reset-credit rows show the expiry moment plus how long is left. Current-year
-// dates drop the year (MM/DD) to stay compact; later years keep YYYY/MM/DD.
-function expiryParts(value?: string | null) {
-  if (!value) return { date: t('tray.expiry_unknown'), time: '', valid: false }
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return { date: t('tray.expiry_unknown'), time: '', valid: false }
-  }
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const monthDay = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
-  const datePart = date.getFullYear() === new Date().getFullYear()
-    ? monthDay
-    : `${date.getFullYear()}/${monthDay}`
-  const timePart = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-  return { date: datePart, time: timePart, valid: true }
-}
-
-/** Whole days left; drives both the countdown chip and the urgent (≤7d) accent.
- *  `null` when the backend sent no usable timestamp. */
-function resetCardDays(value?: string | null): number | null {
-  const parsed = value ? new Date(value).getTime() : Number.NaN
-  if (!Number.isFinite(parsed)) return null
-  return Math.max(0, Math.ceil((parsed - relativeNow.value) / 86_400_000))
-}
-
-/** Compact countdown: "今天" / "明天" / "N 天" (zh), "Today" / "Tomorrow" / "Nd"
- *  (en) — same spirit as the quota-window wording. */
-function resetCardCountdown(value?: string | null): string {
-  const days = resetCardDays(value)
-  if (days === null) return t('tray.expiry_unknown')
-  if (locale.value === 'zh-CN') {
-    if (days === 0) return '今天'
-    if (days === 1) return '明天'
-    return `${days} 天`
-  }
-  if (days === 0) return 'Today'
-  if (days === 1) return 'Tomorrow'
-  return `${days}d`
-}
-
-/** Full timestamp for the row tooltip — the countdown stays short, the exact
- *  moment is one hover away. */
-function formatResetCardMoment(value?: string | null): string {
-  const parsed = value ? new Date(value) : null
-  if (!parsed || Number.isNaN(parsed.getTime())) return t('tray.expiry_unknown')
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${parsed.getFullYear()}/${pad(parsed.getMonth() + 1)}/${pad(parsed.getDate())} `
-    + `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`
-}
-
-function resetCardTitle(card: ResetCreditEntry): string {
-  const exact = formatResetCardMoment(card.expires_at)
-  const days = resetCardDays(card.expires_at)
-  if (days === null) return exact
-  const left = locale.value === 'zh-CN' ? `还有 ${days} 天` : `${days} day${days === 1 ? '' : 's'} left`
-  return `${exact} · ${left}`
-}
-
-/** Credits expiring within a week get the amber treatment — those are the ones
- *  worth spending before they lapse. */
-function isResetCardUrgent(card: ResetCreditEntry): boolean {
-  const days = resetCardDays(card.expires_at)
-  return days !== null && days <= 7
-}
-
 // force=true bypasses the shared 10-minute backend cache (Retry button).
 // force=false uses the same snapshot as the Accounts view when still fresh.
 async function refresh(
@@ -1236,13 +1052,11 @@ async function refresh(
   force = false,
   requestedProvider: UsageProvider = selectedProvider.value,
 ) {
-  // A slow response from one Agent must not block another tab or invalidate
-  // the first Agent's eventual result. Also avoid duplicate requests per Agent.
+  // Suppress duplicate requests from the timer and manual refresh.
   if (providerLoading.value[requestedProvider]) return
   const sequence = ++refreshSequences[requestedProvider]
   const isLatest = () => sequence === refreshSequences[requestedProvider]
-  const loadingProviders: UsageProvider[] = [requestedProvider]
-  let provider = requestedProvider
+  const provider = requestedProvider
   if (compact && !keepPanelVisibleDuringLoading.value) {
     compactLoading.value = true
     try { await resizeUsageTray(120) } catch {}
@@ -1265,19 +1079,6 @@ async function refresh(
       return
     }
 
-    if (!syncWithAccounts && !providerAvailable(requestedProvider, status)) return
-    provider = syncWithAccounts ? available : requestedProvider
-    if (provider !== requestedProvider) {
-      if (providerLoading.value[provider]) {
-        if (selectedProvider.value === requestedProvider) selectedProvider.value = provider
-        return
-      }
-      providerLoading.value[provider] = true
-      loadingProviders.push(provider)
-    }
-    if (syncWithAccounts && selectedProvider.value === requestedProvider) {
-      selectedProvider.value = provider
-    }
     providerErrors.value[provider] = null
     queriedProviders.value[provider] = true
     // Keep the previous payload until the response arrives so tab switches
@@ -1286,14 +1087,6 @@ async function refresh(
       const result = await getCodexTrayUsage(force)
       if (!isLatest()) return
       snapshot.value = result
-    } else if (provider === 'claude-code') {
-      const result = await getClaudeUsage(force)
-      if (!isLatest()) return
-      claudeUsage.value = result
-    } else if (provider === 'kiro') {
-      const result = await getKiroUsage(force)
-      if (!isLatest()) return
-      kiroUsage.value = result
     }
     void broadcastUsageRefreshed(provider)
   } catch (reason: any) {
@@ -1303,9 +1096,7 @@ async function refresh(
     // the orb. Only clear when there was never any data for this provider.
   } finally {
     if (isLatest()) {
-      for (const activeProvider of loadingProviders) {
-        providerLoading.value[activeProvider] = false
-      }
+      providerLoading.value[provider] = false
       compactLoading.value = false
     }
   }
@@ -1347,11 +1138,7 @@ async function handleTrayOpened() {
   // Show compact loading only when we have nothing to display yet and the
   // monitor strip does not need to stay visible. Existing local data uses a
   // soft refresh from the shared cache without a loading flash.
-  const hasLocal = available === 'codex'
-    ? snapshot.value !== null
-    : available === 'claude-code'
-      ? claudeUsage.value !== null
-      : kiroUsage.value !== null
+  const hasLocal = snapshot.value !== null
 
   await refresh(!hasLocal, false, false)
 }
@@ -1418,7 +1205,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unlisteners.forEach(unlisten => unlisten())
   window.clearInterval(quotaTimer)
-  if (resetCreditCloseTimer) clearTimeout(resetCreditCloseTimer)
   stopRelativeClock()
   clearNativeMonitorHover()
   document.removeEventListener('visibilitychange', handleDocumentVisibilityChange)
@@ -1642,112 +1428,7 @@ onBeforeUnmount(() => {
           <template v-if="visibleProviders.length">
             <template v-if="selectedProvider === 'codex'">
               <div class="quota-wrap" :class="{ 'is-loading': loading, 'is-mini': miniMode }">
-                <div
-                  v-if="!miniMode && snapshot && !error && usageWindows.length && resetCards.length"
-                  class="reset-credit-menu"
-                  :class="{ 'is-open': resetCreditOpen }"
-                  @mouseenter="openResetCredit()"
-                  @mouseleave="collapseResetCredit()"
-                  @focusin="openResetCredit()"
-                  @focusout="collapseResetCredit()"
-                >
-                  <button
-                    class="reset-credit-trigger"
-                    type="button"
-                    :aria-expanded="resetCreditOpen"
-                    aria-describedby="reset-credit-popover"
-                  >
-                    <CreditCard :size="12" :stroke-width="1.8" aria-hidden="true" />
-                    <span>{{ t('tray.reset_credit') }}</span>
-                    <span class="reset-credit-trigger__count">{{ resetCards.length }}</span>
-                  </button>
-                  <!-- Hover/focus popover pinned to the top of the quota area:
-                       three compact cards per row, two rows. No title row (the
-                       trigger above already reads "重置卡 N") and no per-card
-                       ordinal — both would cost height the shortest panel
-                       (monitor strip hidden) does not have. The countdown line
-                       doubles as the urgency cue. -->
-                  <div
-                    id="reset-credit-popover"
-                    class="reset-credit-popover"
-                    role="tooltip"
-                    :aria-label="t('tray.reset_credit_expiry')"
-                  >
-                    <ul class="reset-credit-list">
-                      <li
-                        v-for="(card, index) in visibleResetCards"
-                        :key="`${card.expires_at ?? 'unknown'}-${index}`"
-                        class="reset-credit-card"
-                        :class="{
-                          'is-soonest': index === 0 && Boolean(card.expires_at),
-                          'is-urgent': isResetCardUrgent(card),
-                          'is-unknown': !expiryParts(card.expires_at).valid,
-                        }"
-                        :title="resetCardTitle(card)"
-                      >
-                        <span class="reset-credit-card__moment">
-                          <span class="reset-credit-card__date">{{ expiryParts(card.expires_at).date }}</span>
-                          <span v-if="expiryParts(card.expires_at).time" class="reset-credit-card__time">
-                            {{ expiryParts(card.expires_at).time }}
-                          </span>
-                        </span>
-                        <span class="reset-credit-card__left-value">{{ resetCardCountdown(card.expires_at) }}</span>
-                      </li>
-                    </ul>
-                    <div v-if="resetCards.length > visibleResetCards.length" class="reset-credit-more">
-                      {{ t('tray.reset_credit_more', { n: resetCards.length - visibleResetCards.length }) }}
-                    </div>
-                  </div>
-                </div>
                 <UsageOrb v-if="usageWindows.length" :windows="usageWindows" :mini="miniMode" />
-                <UsageOrbPlaceholder
-                  v-else-if="error"
-                  kind="error"
-                  :mini="miniMode"
-                  :title="t('tray.failed')"
-                  :message="errorMessage"
-                />
-                <TrayWaveLoader v-else-if="loading">{{ t('tray.query_wait') }}</TrayWaveLoader>
-                <UsageOrbPlaceholder
-                  v-else
-                  kind="empty"
-                  :mini="miniMode"
-                  :title="t('tray.no_usage_title')"
-                  :message="t('tray.no_usage')"
-                />
-              </div>
-            </template>
-
-
-            <template v-else-if="selectedProvider === 'claude-code'">
-              <div class="quota-wrap" :class="{ 'is-loading': loading, 'is-mini': miniMode }">
-                <UsageOrb v-if="claudeWindows.length" :windows="claudeWindows" :mini="miniMode" />
-                <UsageOrbPlaceholder
-                  v-else-if="error"
-                  kind="error"
-                  :mini="miniMode"
-                  :title="t('tray.failed')"
-                  :message="errorMessage"
-                />
-                <TrayWaveLoader v-else-if="loading">{{ t('tray.query_wait') }}</TrayWaveLoader>
-                <UsageOrbPlaceholder
-                  v-else
-                  kind="empty"
-                  :mini="miniMode"
-                  :title="t('tray.no_usage_title')"
-                  :message="t('tray.no_usage')"
-                />
-              </div>
-            </template>
-
-
-            <template v-else-if="selectedProvider === 'kiro'">
-              <div class="quota-wrap" :class="{ 'is-loading': loading, 'is-mini': miniMode }">
-                <UsageOrb
-                  v-if="kiroWindows.length"
-                  :windows="kiroWindows"
-                  :mini="miniMode"
-                />
                 <UsageOrbPlaceholder
                   v-else-if="error"
                   kind="error"
@@ -1888,51 +1569,49 @@ onBeforeUnmount(() => {
 }
 
 .tray-shell {
-  /* Glacier Frost / Polar Night palette (mirrors src/assets/theme.css). Dark
-     values are applied at the bottom of this stylesheet, keyed off the shared
-     data-theme attribute (with a prefers-color-scheme fallback when no explicit
-     choice exists) so the popup always matches the main window. */
-  --tray-canvas: #FAFCFF;
-  --tray-surface: #FFFFFF;
-  --tray-sunken: #F2F6FC;
-  --tray-hover: #EAF2FC;
-  --tray-ink: #0F172A;
-  --tray-ink-2: #334155;
-  --tray-ink-3: #64748B;
-  --tray-ink-4: #94A3B8;
-  --tray-accent: #3B82F6;
-  --tray-accent-strong: #2563EB;
-  --tray-accent-soft: rgba(59, 130, 246, .08);
-  --tray-accent-mid: rgba(59, 130, 246, .16);
-  --tray-highlight: #0EA5E9;
-  --tray-success: #10B981;
-  --tray-warning: #D97706;
-  --tray-danger: #E11D48;
-  --tray-signal-red: #F43F5E;
-  --tray-signal-yellow: #EAB308;
-  --tray-signal-green: #10B981;
-  --tray-hairline: rgba(15, 41, 77, .07);
-  --tray-border: rgba(15, 41, 77, .11);
-  --tray-on-accent: #FFFFFF;
+  /* Inherit the same semantic colors as the main window. Orb paint and
+     translucent surfaces retain their separate tray-specific treatments. */
+  --tray-canvas: var(--canvas);
+  --tray-surface: var(--surface);
+  --tray-sunken: var(--sunken);
+  --tray-hover: var(--hover);
+  --tray-ink: var(--ink);
+  --tray-ink-2: var(--ink-2);
+  --tray-ink-3: var(--ink-3);
+  --tray-ink-4: var(--ink-4);
+  --tray-accent: var(--accent);
+  --tray-accent-strong: var(--accent-strong);
+  --tray-accent-soft: var(--accent-soft);
+  --tray-accent-mid: var(--accent-mid);
+  --tray-highlight: var(--highlight);
+  --tray-success: var(--success);
+  --tray-warning: var(--warning);
+  --tray-danger: var(--danger);
+  --tray-signal-red: var(--signal-red);
+  --tray-signal-yellow: var(--signal-yellow);
+  --tray-signal-green: var(--signal-green);
+  --tray-hairline: var(--hairline);
+  --tray-border: var(--border);
+  --tray-on-accent: var(--on-accent);
+  --tray-success-soft: var(--success-soft);
+  --tray-warning-soft: var(--warning-soft);
+  --tray-danger-soft: var(--danger-soft);
   --tray-inset: var(--tray-sunken);
   --tray-btn-bg: var(--tray-surface);
   --tray-btn-bg-hover: var(--tray-hover);
   --tray-active-bg: var(--tray-surface);
   --tray-panel-bg: color-mix(in srgb, var(--tray-surface) 97%, transparent);
-  --tray-panel-shadow: 0 6px 18px rgba(15, 38, 72, .08);
-  --tray-active-shadow: 0 1px 4px rgba(59, 130, 246, .10);
-  --tray-success-soft: rgba(16, 185, 129, .10);
-  --tray-warning-soft: rgba(217, 119, 6, .10);
-  --tray-danger-soft: rgba(225, 29, 72, .09);
-  /* Orb Dual Fluid (Left HP / Right MP) - Glacier & Coral Frost palette */
-  --tray-orb-hp-light: #FDA4AF;
-  --tray-orb-hp-mid: #E11D48;
-  --tray-orb-hp-dark: #9F1239;
-  --tray-orb-hp-text: #BE123C;
-  --tray-orb-mp-light: #7DD3FC;
-  --tray-orb-mp-mid: #3B82F6;
-  --tray-orb-mp-dark: #1D4ED8;
-  --tray-orb-mp-text: #1D4ED8;
+  --tray-panel-shadow: 0 6px 18px rgba(27, 59, 46, .10);
+  --tray-active-shadow: 0 1px 4px rgba(29, 68, 54, .10);
+  /* Orb Dual Fluid (Left HP / Right MP) - Terracotta Cinnabar & Forest Pine */
+  --tray-orb-hp-light: #D98B80;
+  --tray-orb-hp-mid: #B44E43;
+  --tray-orb-hp-dark: #7B2E26;
+  --tray-orb-hp-text: #96382E;
+  --tray-orb-mp-light: #5E9C80;
+  --tray-orb-mp-mid: #255643;
+  --tray-orb-mp-dark: #143326;
+  --tray-orb-mp-text: #1D4436;
   /* Orb ring track: faint tint of the ring color, stronger in dark mode. */
   --tray-ring-track: color-mix(in srgb, currentColor 14%, transparent);
 
@@ -1942,7 +1621,7 @@ onBeforeUnmount(() => {
   padding: 0;
   overflow: hidden;
   color: var(--tray-ink);
-  font-family: "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+  font-family: var(--font-sans);
   user-select: none;
 }
 
@@ -2063,7 +1742,7 @@ onBeforeUnmount(() => {
 }
 .tray-dock-lamp--unread {
   background: var(--tray-signal-red);
-  color: #fff;
+  color: var(--tray-on-accent);
   box-shadow: 0 0 5px color-mix(in srgb, var(--tray-signal-red) 65%, transparent);
 }
 /* Top dock: the whole group is rotated 90° CCW, so turning the pill the other
@@ -2097,8 +1776,8 @@ onBeforeUnmount(() => {
   border-radius: 2px;
   transition: height 300ms var(--ease-soft, ease);
 }
-.tray-dock-bar--tank .tray-dock-bar__fill { background: var(--tray-orb-hp-mid, #B0524A); }
-.tray-dock-bar--ring .tray-dock-bar__fill { background: var(--tray-orb-mp-mid, #3A6B8C); }
+.tray-dock-bar--tank .tray-dock-bar__fill { background: var(--tray-orb-hp-mid, #B44E43); }
+.tray-dock-bar--ring .tray-dock-bar__fill { background: var(--tray-orb-mp-mid, #255643); }
 
 /* No title bar: the content gets a slim top band instead, which hosts the
    pin button and doubles as a comfortable drag area. */
@@ -2122,7 +1801,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
   transition: opacity .15s ease;
 }
-.tray-panel--mini .tray-titlebar:hover .tray-chrome-ephemeral {
+.tray-panel--mini .tray-titlebar:is(:hover, :focus-within) .tray-chrome-ephemeral {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2166,7 +1845,7 @@ onBeforeUnmount(() => {
 /* Top-left controls: opacity + section toggles. */
 .tray-controls {
   position: absolute;
-  top: 7px;
+  top: 5px;
   left: 10px;
   z-index: 6;
   display: inline-flex;
@@ -2178,8 +1857,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -2191,7 +1870,7 @@ onBeforeUnmount(() => {
 .tray-control-btn:hover { color: var(--tray-ink); background: var(--tray-hover); }
 .tray-control-btn.is-active { color: var(--tray-accent); background: var(--tray-accent-soft); }
 /* Muted = section currently hidden; click again to show. */
-.tray-control-btn.is-muted { color: var(--tray-ink-4); opacity: .55; }
+.tray-control-btn.is-muted { color: var(--tray-ink-4); background: var(--tray-inset); }
 .tray-control-btn.is-muted:hover { opacity: 1; color: var(--tray-ink); }
 /* Compact horizontal opacity slider — one short row, not a tall list. */
 .tray-opacity-popover {
@@ -2203,6 +1882,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   width: 148px;
+  max-width: calc(100vw - 20px);
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--tray-border);
@@ -2214,14 +1894,14 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   min-width: 34px;
   color: var(--tray-ink-2);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 .tray-opacity-slider {
   flex: 1 1 auto;
   min-width: 0;
-  height: 14px;
+  height: 24px;
   margin: 0;
   padding: 0;
   -webkit-appearance: none;
@@ -2229,7 +1909,7 @@ onBeforeUnmount(() => {
   background: transparent;
   cursor: pointer;
 }
-.tray-opacity-slider:focus { outline: none; }
+.tray-opacity-slider:focus-visible { border-radius: 4px; }
 .tray-opacity-slider::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 999px;
@@ -2250,7 +1930,7 @@ onBeforeUnmount(() => {
 .tray-opacity-slider:active::-webkit-slider-thumb { cursor: grabbing; }
 
 /* Interval popover: same pattern as opacity, wider to fit "10 分钟". */
-.tray-interval-popover { width: 172px; }
+.tray-interval-popover { width: 172px; left: -26px; }
 .tray-interval-popover__value { min-width: 46px; }
 .tray-opacity-slider::-moz-range-track {
   height: 3px;
@@ -2270,14 +1950,14 @@ onBeforeUnmount(() => {
 /* Close button (top-right ✕): quiet gray, accent on hover. */
 .tray-pin {
   position: absolute;
-  top: 7px;
+  top: 5px;
   right: 10px;
   z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -2293,14 +1973,14 @@ onBeforeUnmount(() => {
    view reads. */
 .tray-refresh {
   position: absolute;
-  top: 7px;
+  top: 5px;
   right: 36px;
   z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -2316,14 +1996,14 @@ onBeforeUnmount(() => {
 /* Last-query timestamp lives in the top band, left of the refresh button. */
 .tray-last-query {
   position: absolute;
-  top: 7px;
+  top: 5px;
   right: 64px;
   z-index: 5;
   display: inline-flex;
   align-items: center;
   height: 22px;
   color: var(--tray-ink-3);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2361,10 +2041,9 @@ onBeforeUnmount(() => {
   background: var(--tray-inset);
 }
 
-/* Four providers crowd the pill — tighten padding so "Claude Code" fits. */
 .provider-switch:has(> :nth-child(4)) .provider-option {
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .provider-option {
   min-width: 0;
@@ -2436,7 +2115,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-height: 22px;
   color: var(--tray-ink-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 .monitor-empty__icon { display: inline-flex; width: 13px; height: 13px; }
 .monitor-empty__icon svg { width: 13px; height: 13px; }
@@ -2449,173 +2128,6 @@ onBeforeUnmount(() => {
   transition: opacity .18s ease;
 }
 .quota-wrap.is-loading { opacity: .72; }
-
-.reset-credit-menu {
-  position: absolute;
-  top: 2px;
-  right: 0;
-  z-index: 8;
-}
-/* Trigger: same compact pill as the tray's other chips, but the count is the
-   only accent so it never competes with the quota orb next to it. */
-.reset-credit-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-width: 28px;
-  height: 24px;
-  padding: 0 7px;
-  border: 1px solid var(--tray-hairline);
-  border-radius: 999px;
-  background: var(--tray-panel-bg);
-  color: var(--tray-ink-2);
-  cursor: default;
-  font-variant-numeric: tabular-nums;
-  font-size: 10px;
-  font-weight: 650;
-  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
-}
-.reset-credit-trigger__count {
-  display: grid;
-  place-items: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--tray-accent-soft);
-  color: var(--tray-accent);
-  line-height: 1;
-}
-.reset-credit-trigger:hover,
-.reset-credit-trigger:focus-visible,
-.reset-credit-menu:focus-within .reset-credit-trigger {
-  color: var(--tray-accent);
-  border-color: color-mix(in srgb, var(--tray-accent) 40%, var(--tray-hairline));
-  outline: none;
-}
-.reset-credit-trigger:hover .reset-credit-trigger__count,
-.reset-credit-trigger:focus-visible .reset-credit-trigger__count {
-  background: var(--tray-accent-mid);
-}
-
-/* Popover: 3×2 compact cards dropping straight out of the trigger (which sits at
-   y=36, right under the 34px title row as the quota region's own header) and
-   staying inside the panel's height. The panel is never resized to make room for
-   it — that is what keeps it working with the monitor strip hidden, i.e. the
-   shortest the panel ever gets. */
-.reset-credit-popover {
-  position: absolute;
-  top: 0;
-  right: 0;
-  box-sizing: border-box;
-  width: 292px;
-  padding: 7px;
-  border: 1px solid var(--tray-border);
-  /* Near-square, like the panel itself: a heavy radius on a 292px box this
-     short reads as a bubble and fights the tray's flat ink-wash look. */
-  border-radius: 4px;
-  background: var(--tray-surface);
-  color: var(--tray-ink);
-  box-shadow:
-    0 10px 26px rgba(42, 42, 46, .16),
-    0 2px 6px rgba(42, 42, 46, .08);
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(-4px);
-  transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
-}
-.reset-credit-menu.is-open .reset-credit-popover {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-}
-/* Three cards per row, two rows: six credits in ~84px of height. */
-.reset-credit-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.reset-credit-card {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 4px 6px 5px;
-  border: 1px solid var(--tray-hairline);
-  /* Barely-rounded rectangles: at 30px tall a 7px radius turns each credit into
-     a lozenge, which is what made the whole grid look soft and clumsy. */
-  border-radius: 3px;
-  background: var(--tray-inset);
-  transition: border-color .15s ease, background-color .15s ease;
-}
-.reset-credit-card:hover {
-  border-color: color-mix(in srgb, var(--tray-accent) 34%, var(--tray-hairline));
-  background: var(--tray-hover);
-}
-.reset-credit-card.is-soonest {
-  border-color: color-mix(in srgb, var(--tray-accent) 26%, var(--tray-hairline));
-  background: color-mix(in srgb, var(--tray-accent) 7%, var(--tray-inset));
-}
-.reset-credit-card.is-soonest::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: 0 1px 1px 0;
-  background: var(--tray-accent);
-}
-.reset-credit-card__moment {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 3px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.reset-credit-card__date {
-  color: var(--tray-ink);
-  font-size: 10px;
-  font-weight: 650;
-}
-.reset-credit-card__time {
-  color: var(--tray-ink-3);
-  font-size: 8px;
-}
-/* Remaining time doubles as the urgency cue: amber inside the last week. */
-.reset-credit-card__left-value {
-  color: var(--tray-ink-3);
-  font-size: 9px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.reset-credit-card.is-soonest .reset-credit-card__left-value {
-  color: var(--tray-accent);
-}
-.reset-credit-card.is-urgent .reset-credit-card__left-value {
-  color: var(--tray-warning);
-}
-.reset-credit-card.is-unknown .reset-credit-card__date {
-  color: var(--tray-ink-3);
-  font-weight: 600;
-}
-.reset-credit-card.is-unknown .reset-credit-card__left-value {
-  color: var(--tray-ink-4);
-}
-.reset-credit-more {
-  padding-top: 6px;
-  color: var(--tray-ink-3);
-  font-size: 9px;
-  text-align: right;
-}
 
 /* Monitor strip under the quota area. */
 .monitor-strip {
@@ -2635,7 +2147,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   color: var(--tray-ink);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
 }
@@ -2643,54 +2155,48 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 17px;
-  width: 17px;
-  height: 17px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 50%;
   background: var(--tray-signal-red);
-  color: #fff;
-  font-size: 10px;
+  color: var(--tray-on-accent);
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   text-transform: none;
   white-space: nowrap;
 }
-.monitor-strip__unread-total--clickable {
-  cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease-soft), filter var(--dur-fast) var(--ease-soft);
-}
-.monitor-strip__unread-total--clickable:hover {
-  transform: scale(1.15);
-  filter: brightness(1.15);
-}
-.monitor-row__unread {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--tray-signal-red);
-}
+.monitor-strip__unread-total--clickable,
 .monitor-row__unread--clickable {
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease-soft), box-shadow var(--dur-fast) var(--ease-soft);
+  transition: box-shadow var(--dur-fast) var(--ease-soft);
+}
+.monitor-strip__unread-total--clickable:hover,
+.monitor-row__unread--clickable:hover {
+  box-shadow: 0 0 0 2px var(--tray-danger-soft);
+}
+.monitor-row__unread {
+  flex: 0 0 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--tray-signal-red) 4px, transparent 4.5px);
 }
 .monitor-row__unread--clickable:hover {
-  transform: scale(1.4);
-  box-shadow: 0 0 6px var(--tray-signal-red);
+  background-color: var(--tray-danger-soft);
 }
 .monitor-row {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 11px;
+  min-height: 24px;
+  font-size: 12px;
   line-height: 1.5;
   cursor: pointer;
-  padding: 1px 4px;
-  margin: 0 -4px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   user-select: none;
   transition: background-color var(--dur-fast, 150ms) ease;
 }
@@ -2698,8 +2204,8 @@ onBeforeUnmount(() => {
   background: var(--tray-hover);
 }
 .monitor-row:focus-visible {
-  outline: 1px solid var(--tray-accent);
-  outline-offset: -1px;
+  outline: 2px solid var(--tray-accent);
+  outline-offset: 1px;
 }
 .monitor-dot {
   flex: 0 0 auto;
@@ -2708,8 +2214,8 @@ onBeforeUnmount(() => {
   border-radius: 999px;
 }
 .monitor-dot.is-running { background: var(--tray-signal-green); }
-.monitor-dot.is-waiting { background: var(--tray-signal-yellow); }
-.monitor-dot.is-unread { background: var(--tray-signal-red); }
+.monitor-dot.is-waiting { background: var(--tray-signal-yellow); border-radius: 1px; transform: rotate(45deg); }
+.monitor-dot.is-unread { background: var(--tray-signal-red); border-radius: 1px; }
 .monitor-dot.is-ended { background: var(--tray-ink-4); }
 
 
@@ -2745,7 +2251,7 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   margin-left: auto;
   color: var(--tray-ink-3);
-  font: 10px/1.5 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font: 12px/1.5 var(--font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2755,92 +2261,43 @@ onBeforeUnmount(() => {
    live inside :global() — a trailing .tray-shell outside the parens gets
    dropped by the scoped-CSS compiler, which silently breaks dark mode. */
 :global(html[data-theme="night"] .tray-shell) {
-  --tray-canvas: #0B111E;
-  --tray-surface: #111A2B;
-  --tray-sunken: #0E1625;
-  --tray-hover: #172338;
-  --tray-ink: #F1F5F9;
-  --tray-ink-2: #CBD5E1;
-  --tray-ink-3: #94A3B8;
-  --tray-ink-4: #64748B;
-  --tray-accent: #60A5FA;
-  --tray-accent-strong: #93C5FD;
-  --tray-accent-soft: rgba(96, 165, 250, .14);
-  --tray-accent-mid: rgba(96, 165, 250, .26);
-  --tray-highlight: #38BDF8;
-  --tray-success: #34D399;
-  --tray-warning: #FBBF24;
-  --tray-danger: #FB7185;
-  --tray-signal-red: #FB7185;
-  --tray-signal-yellow: #FACC15;
-  --tray-signal-green: #34D399;
-  --tray-hairline: rgba(148, 184, 232, .10);
-  --tray-border: rgba(148, 184, 232, .16);
-  /* Text on accent buttons / inverted chips (pairs with light ink). */
-  --tray-on-accent: #FFFFFF;
+  --tray-hover: #254036;
   --tray-inset: var(--tray-hover);
   --tray-btn-bg: var(--tray-hairline);
   --tray-btn-bg-hover: var(--tray-border);
   --tray-active-bg: var(--tray-hover);
-  --tray-panel-shadow: 0 6px 18px rgba(2, 6, 16, .55);
-  --tray-active-shadow: 0 1px 4px rgba(2, 6, 16, .40);
-  --tray-success-soft: rgba(52, 211, 153, .14);
-  --tray-warning-soft: rgba(251, 191, 36, .14);
-  --tray-danger-soft: rgba(251, 113, 133, .14);
-  /* Orb Dual Fluid (Left HP / Right MP) - Polar Night palette */
-  --tray-orb-hp-light: #FDA4AF;
-  --tray-orb-hp-mid: #FB7185;
-  --tray-orb-hp-dark: #9F1239;
-  --tray-orb-hp-text: #FDA4AF;
-  --tray-orb-mp-light: #7DD3FC;
-  --tray-orb-mp-mid: #60A5FA;
-  --tray-orb-mp-dark: #1E40AF;
-  --tray-orb-mp-text: #93C5FD;
+  --tray-panel-shadow: 0 6px 18px rgba(4, 16, 10, .55);
+  --tray-active-shadow: 0 1px 4px rgba(4, 16, 10, .40);
+  /* Orb Dual Fluid (Left HP / Right MP) - Warm Coral-Terracotta & Sage-Pine */
+  --tray-orb-hp-light: #F3A99E;
+  --tray-orb-hp-mid: #E07869;
+  --tray-orb-hp-dark: #8B3429;
+  --tray-orb-hp-text: #F3B2A8;
+  --tray-orb-mp-light: #A3D2B9;
+  --tray-orb-mp-mid: #4B9474;
+  --tray-orb-mp-dark: #1E4E3A;
+  --tray-orb-mp-text: #A3D2B9;
   --tray-ring-track: color-mix(in srgb, currentColor 24%, transparent);
 }
 
 @media (prefers-color-scheme: dark) {
   :global(html:not([data-theme]) .tray-shell) {
-    --tray-canvas: #0B111E;
-    --tray-surface: #111A2B;
-    --tray-sunken: #0E1625;
-    --tray-hover: #172338;
-    --tray-ink: #F1F5F9;
-    --tray-ink-2: #CBD5E1;
-    --tray-ink-3: #94A3B8;
-    --tray-ink-4: #64748B;
-    --tray-accent: #60A5FA;
-    --tray-accent-strong: #93C5FD;
-    --tray-accent-soft: rgba(96, 165, 250, .14);
-    --tray-accent-mid: rgba(96, 165, 250, .26);
-    --tray-highlight: #38BDF8;
-    --tray-success: #34D399;
-    --tray-warning: #FBBF24;
-    --tray-danger: #FB7185;
-    --tray-signal-red: #FB7185;
-    --tray-signal-yellow: #FACC15;
-    --tray-signal-green: #34D399;
-    --tray-hairline: rgba(148, 184, 232, .10);
-    --tray-border: rgba(148, 184, 232, .16);
-    --tray-on-accent: #FFFFFF;
+    --tray-hover: #254036;
     --tray-inset: var(--tray-hover);
     --tray-btn-bg: var(--tray-hairline);
     --tray-btn-bg-hover: var(--tray-border);
     --tray-active-bg: var(--tray-hover);
-    --tray-panel-shadow: 0 6px 18px rgba(2, 6, 16, .55);
-    --tray-active-shadow: 0 1px 4px rgba(2, 6, 16, .40);
-    --tray-success-soft: rgba(52, 211, 153, .14);
-    --tray-warning-soft: rgba(251, 191, 36, .14);
-    --tray-danger-soft: rgba(251, 113, 133, .14);
-    /* Orb Dual Fluid (Left HP / Right MP) - Polar Night palette */
-    --tray-orb-hp-light: #FDA4AF;
-    --tray-orb-hp-mid: #FB7185;
-    --tray-orb-hp-dark: #9F1239;
-    --tray-orb-hp-text: #FDA4AF;
-    --tray-orb-mp-light: #7DD3FC;
-    --tray-orb-mp-mid: #60A5FA;
-    --tray-orb-mp-dark: #1E40AF;
-    --tray-orb-mp-text: #93C5FD;
+    --tray-panel-shadow: 0 6px 18px rgba(4, 16, 10, .55);
+    --tray-active-shadow: 0 1px 4px rgba(4, 16, 10, .40);
+    /* Orb Dual Fluid (Left HP / Right MP) - Warm Coral-Terracotta & Sage-Pine */
+    --tray-orb-hp-light: #F3A99E;
+    --tray-orb-hp-mid: #E07869;
+    --tray-orb-hp-dark: #8B3429;
+    --tray-orb-hp-text: #F3B2A8;
+    --tray-orb-mp-light: #A3D2B9;
+    --tray-orb-mp-mid: #4B9474;
+    --tray-orb-mp-dark: #1E4E3A;
+    --tray-orb-mp-text: #A3D2B9;
     --tray-ring-track: color-mix(in srgb, currentColor 24%, transparent);
   }
 }

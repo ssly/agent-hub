@@ -2,6 +2,8 @@ mod claude_plugin;
 mod commands;
 mod config;
 mod i18n;
+#[cfg(target_os = "macos")]
+mod mac_instance;
 mod mcp;
 #[allow(dead_code)]
 mod monitor;
@@ -116,8 +118,8 @@ fn recreate_main_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// Surface the main UI: unhide the app (macOS Cmd+H), recreate main if it was
-/// destroyed, then show / unminimize / focus. Used by Dock reopen and tray
-/// menu actions that need the primary window.
+/// destroyed, then show / unminimize / focus. Shared by repeat launches,
+/// Dock reopen and tray menu actions.
 pub fn show_main_window(app: &AppHandle) {
     // Cmd+H hides the *application*. Showing a window alone is not enough;
     // NSApp must be unhidden first or Dock clicks appear to do nothing.
@@ -152,10 +154,37 @@ pub fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .manage(std::sync::Mutex::new(AppState::new()))
-        .manage(UpdateCancelFlag::new(false))
-        .setup(|app| {
+    // Hook mode has already returned in main(). Elect the GUI owner before
+    // Tauri, the configured window, the tray or any watchers can start.
+    #[cfg(target_os = "macos")]
+    let (instance, wakeups) = match mac_instance::claim() {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("agent-hub: cannot establish single instance: {error}");
+            std::process::exit(1);
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let mut instance = Some(instance);
+    let builder = tauri::Builder::default();
+    // Keep this plugin first. Hook invocations already returned in main().
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        // During cold start Tauri may still be creating the configured main
+        // window. Don't race it by creating a replacement with the same label.
+        if app.try_state::<state::SafeState>().is_some() {
+            show_main_window(app);
+        }
+    }));
+
+    builder
+        .setup(move |app| {
+            // Only the primary instance should load config and discover agents.
+            app.manage(std::sync::Mutex::new(AppState::new()));
+            app.manage(UpdateCancelFlag::new(false));
+
             #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -198,6 +227,19 @@ pub fn run() {
                 // Tray keeps the process alive after the last UI close; hide
                 // main instead of destroying it so Dock / tray can reopen it.
                 attach_main_window_lifecycle(&window);
+            }
+
+            // The OS queues repeat launches even while setup is running.
+            // Dispatch to AppKit only after the original main window is ready.
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                mac_instance::listen(wakeups, move || {
+                    let app = handle.clone();
+                    handle
+                        .run_on_main_thread(move || show_main_window(&app))
+                        .is_ok()
+                })?;
             }
 
             Ok(())
@@ -338,13 +380,10 @@ pub fn run() {
             switch::commands::clear_active_auth,
             switch::commands::delete_active_auth,
             switch::commands::get_codex_usage,
-            switch::commands::get_codex_reset_credits,
             switch::commands::get_codex_tray_usage,
-            switch::commands::get_claude_usage,
             switch::commands::get_usage_provider_availability,
             switch::deepseek::get_deepseek_settings,
             switch::deepseek::get_deepseek_usage,
-            switch::kiro::get_kiro_usage,
             switch::monitor_settings::get_usage_monitor_settings,
             switch::monitor_settings::set_usage_refresh_minutes,
             switch::monitor_settings::set_usage_monitor_limit,
@@ -361,7 +400,17 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building agent-hub")
-        .run(|handle, event| {
+        .run(move |handle, event| {
+            // Tauri spawns the replacement before process exit. Only hand
+            // off on the final Exit, never on a cancellable ExitRequested.
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(owner) = instance.take() {
+                    if let Err(error) = owner.release() {
+                        eprintln!("agent-hub: failed to release instance lock: {error}");
+                    }
+                }
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 // Dock-icon click. Tray popup / edge strip counts as a

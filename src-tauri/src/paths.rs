@@ -108,15 +108,13 @@ fn normalize_windows_path_shape(input: &str) -> String {
     const EXTENDED: &[&str] = &[r"\\?\", r"//?/", r"\?\", r"/?/"];
     for prefix in EXTENDED {
         if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_string();
+            // Extended UNC must be handled before dropping the device prefix.
+            s = match rest.strip_prefix(r"UNC\").or_else(|| rest.strip_prefix("UNC/")) {
+                Some(share) => format!(r"\\{share}"),
+                None => rest.to_string(),
+            };
             break;
         }
-    }
-    // \\?\UNC\server\share → \\server\share
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        s = format!(r"\\{rest}");
-    } else if let Some(rest) = s.strip_prefix("//?/UNC/") {
-        s = format!(r"\\{}", rest.replace('/', "\\"));
     }
 
     // POSIX drive root: /D:/Coding or /D:\Coding → D:/… or D:\…
@@ -391,6 +389,20 @@ pub fn format_user_dir_display(rel_from_home: &str) -> String {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_display_prefix(path: &str, base: &str, variable: &str) -> Option<String> {
+    let base = base.trim_end_matches(['\\', '/']);
+    // Different Unicode user names can put this index inside a UTF-8 character.
+    let (prefix, rest) = path.split_at_checked(base.len())?;
+    if !base.is_empty()
+        && prefix.eq_ignore_ascii_case(base)
+        && (rest.is_empty() || rest.starts_with(['\\', '/']))
+    {
+        return Some(format!("{variable}{}", rest.replace('/', "\\")));
+    }
+    None
+}
+
 /// Format a resolved agent directory for compact UI display, abbreviating
 /// standard home / AppData prefixes on Windows while keeping custom paths clear.
 pub fn format_resolved_dir_display(default_rel_from_home: &str, resolved: Option<&Path>) -> String {
@@ -409,19 +421,8 @@ pub fn format_resolved_dir_display(default_rel_from_home: &str, resolved: Option
             ),
         ] {
             if let Some(base) = env_val {
-                let base_clean = base.trim_end_matches(['\\', '/']);
-                if !base_clean.is_empty() {
-                    if resolved_str.eq_ignore_ascii_case(base_clean) {
-                        return env_name.to_string();
-                    }
-                    if resolved_str.len() > base_clean.len()
-                        && resolved_str[..base_clean.len()].eq_ignore_ascii_case(base_clean)
-                    {
-                        let rest = &resolved_str[base_clean.len()..];
-                        if rest.starts_with('\\') || rest.starts_with('/') {
-                            return format!("{env_name}{}", rest.replace('/', "\\"));
-                        }
-                    }
+                if let Some(display) = windows_display_prefix(&resolved_str, &base, env_name) {
+                    return display;
                 }
             }
         }
@@ -804,5 +805,34 @@ mod tests {
         assert_eq!(formatted, r"%USERPROFILE%\.claude");
         #[cfg(not(target_os = "windows"))]
         assert_eq!(formatted, "~/.claude");
+    }
+}
+
+#[cfg(test)]
+mod windows_session_paths {
+    use super::*;
+
+    #[test]
+    fn windows_display_requires_a_complete_path_component() {
+        assert_eq!(windows_display_prefix(r"C:\中文\路径", r"C:\ab", "%USERPROFILE%"), None);
+        assert_eq!(windows_display_prefix(r"C:\user2\logs", r"C:\user", "%USERPROFILE%"), None);
+        for (name, base) in [
+            ("%USERPROFILE%", r"C:\Users\测试"),
+            ("%APPDATA%", r"C:\Users\测试\AppData\Roaming"),
+            ("%LOCALAPPDATA%", r"C:\Users\测试\AppData\Local"),
+        ] {
+            assert_eq!(windows_display_prefix(&format!("{base}/.claude"), base, name),
+                Some(format!(r"{name}\.claude")));
+        }
+    }
+
+    #[test]
+    fn extended_unc_prefix_preserves_both_network_separators() {
+        for path in [r"\\?\UNC\server\share\项目", "//?/UNC/server/share/项目"] {
+            assert_eq!(
+                normalize_project_path_display(path).as_deref(),
+                Some(r"\\server\share\项目")
+            );
+        }
     }
 }

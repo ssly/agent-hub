@@ -18,7 +18,6 @@ pub(crate) struct UsageCacheEntry<T> {
 }
 
 static CODEX_USAGE_CACHE: Mutex<Option<UsageCacheEntry<CodexTraySnapshot>>> = Mutex::new(None);
-static CLAUDE_USAGE_CACHE: Mutex<Option<UsageCacheEntry<ClaudeUsageResponse>>> = Mutex::new(None);
 
 pub(crate) fn usage_unix_now() -> u64 {
     SystemTime::now()
@@ -45,7 +44,6 @@ fn refresh_usage_windows(windows: &mut [UsageWindow], now: u64) {
 #[derive(Clone, serde::Serialize, Debug)]
 pub struct CodexTraySnapshot {
     pub usage: CodexUsageResponse,
-    pub reset_credits: Option<CodexResetCreditsResponse>,
     pub last_query_at: u64,
 }
 
@@ -55,16 +53,6 @@ fn apply_codex_snapshot_timers(snapshot: &mut CodexTraySnapshot, now: u64) {
         refresh_usage_window_timers(window, now);
     }
     if let Some(window) = snapshot.usage.secondary_window.as_mut() {
-        refresh_usage_window_timers(window, now);
-    }
-}
-
-fn apply_claude_usage_timers(usage: &mut ClaudeUsageResponse, now: u64) {
-    refresh_usage_windows(&mut usage.usage_windows, now);
-    if let Some(window) = usage.window_5h.as_mut() {
-        refresh_usage_window_timers(window, now);
-    }
-    if let Some(window) = usage.window_weekly.as_mut() {
         refresh_usage_window_timers(window, now);
     }
 }
@@ -714,92 +702,6 @@ pub fn delete_active_auth(agent_type: String) -> Result<(), String> {
     Ok(())
 }
 
-// --- Codex quota via internal endpoint (for the Switch view) ---
-
-#[derive(serde::Deserialize)]
-struct CodexAuthTokens {
-    access_token: String,
-    account_id: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct CodexAuthFile {
-    tokens: Option<CodexAuthTokens>,
-    account_id: Option<String>,
-}
-
-/// Resolved Codex auth: the bearer token + account id needed to call the
-/// (undocumented) ChatGPT backend-api WHAM endpoints from a Codex login.
-struct CodexAuth {
-    access_token: String,
-    account_id: String,
-    account_name: Option<String>,
-}
-
-/// Read `~/.codex/auth.json` (honoring `CODEX_HOME`) and pull out the token +
-/// account id. Shared by the usage and reset-credits commands so both use the
-/// exact same auth source and error messages.
-fn resolve_codex_auth() -> Result<CodexAuth, String> {
-    let codex_home: PathBuf = match std::env::var("CODEX_HOME") {
-        Ok(dir) => PathBuf::from(dir),
-        Err(_) => {
-            let home = dirs::home_dir().ok_or_else(|| "无法确定用户主目录".to_string())?;
-            home.join(".codex")
-        }
-    };
-
-    let auth_path = codex_home.join("auth.json");
-    if !auth_path.exists() {
-        return Err(
-            "未找到 Codex 认证文件（~/.codex/auth.json）。请先在终端运行 `codex login`。"
-                .to_string(),
-        );
-    }
-
-    let content =
-        std::fs::read_to_string(&auth_path).map_err(|e| format!("读取 auth.json 失败: {}", e))?;
-    let account_name = extract_account_name("codex", &content);
-    let auth: CodexAuthFile =
-        serde_json::from_str(&content).map_err(|e| format!("解析 auth.json 失败: {}", e))?;
-
-    let tokens = auth
-        .tokens
-        .ok_or_else(|| "auth.json 中没有 tokens 字段".to_string())?;
-    let access_token = tokens.access_token;
-    let account_id = tokens
-        .account_id
-        .or(auth.account_id)
-        .ok_or_else(|| "缺少 account_id，无法查询用量".to_string())?;
-
-    Ok(CodexAuth {
-        access_token,
-        account_id,
-        account_name,
-    })
-}
-
-/// Build a reqwest client + a configured GET request to a WHAM endpoint.
-/// Headers mimic the official Codex CLI so the request is indistinguishable
-/// from the client's own rate-limit fetches.
-async fn wham_get(url: &str, auth: &CodexAuth) -> Result<reqwest::Response, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    client
-        .get(url)
-        .header("Authorization", format!("Bearer {}", auth.access_token))
-        .header("ChatGPT-Account-Id", &auth.account_id)
-        .header("Accept", "application/json")
-        .header("User-Agent", "Codex CLI")
-        .header("Origin", "https://chatgpt.com")
-        .header("Referer", "https://chatgpt.com/")
-        .send()
-        .await
-        .map_err(|e| format!("请求 Codex 接口失败: {}", e))
-}
-
 #[derive(serde::Serialize, Debug, Clone)]
 pub struct UsageWindow {
     pub used_percent: u8,
@@ -813,18 +715,8 @@ pub struct UsageWindow {
     pub window_seconds: u64,
 }
 
-/// "Rate-limit reset" credits — the one-click window reset button on the
-/// ChatGPT web UI draws from this pool. `available_count` is how many resets
-/// the account still has left.
-#[derive(serde::Serialize, Debug, Clone, Default)]
-pub struct ResetCredits {
-    pub available_count: u32,
-}
-
 #[derive(serde::Serialize, Debug, Clone)]
 pub struct CodexUsageResponse {
-    /// Email derived from the current Codex CLI login's ID token. This is
-    /// display-only and never used as an authentication or switching key.
     pub account_name: Option<String>,
     pub plan_type: String,
     /// Every usable quota window returned by the API, sorted shortest first.
@@ -833,290 +725,29 @@ pub struct CodexUsageResponse {
     pub usage_windows: Vec<UsageWindow>,
     pub primary_window: Option<UsageWindow>,
     pub secondary_window: Option<UsageWindow>,
-    pub reset_credits: Option<ResetCredits>,
 }
 
 #[tauri::command]
 pub async fn get_codex_usage() -> Result<CodexUsageResponse, String> {
-    let auth = resolve_codex_auth()?;
-
-    // Call the (undocumented) internal usage endpoint.
-    // We prefer /wham/usage as it reliably returns the JSON quota windows.
-    let resp = wham_get("https://chatgpt.com/backend-api/wham/usage", &auth).await?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Codex 用量接口返回错误: HTTP {}", resp.status()));
-    }
-
-    let raw: serde_json::Value = resp
-        .json()
+    tauri::async_runtime::spawn_blocking(super::codex::read)
         .await
-        .map_err(|e| format!("解析用量响应失败: {}", e))?;
-
-    let plan = raw
-        .get("plan_type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-
-    // The rate_limit payload may be absent entirely (e.g. API-key auth without a
-    // subscription) — treat that as "no usage data" rather than a hard error.
-    let reset_credits = map_reset_credits(raw.get("rate_limit_reset_credits"));
-
-    let rate = match raw.get("rate_limit") {
-        Some(v) => v,
-        None => {
-            return Ok(CodexUsageResponse {
-                account_name: auth.account_name,
-                plan_type: plan,
-                usage_windows: Vec::new(),
-                primary_window: None,
-                secondary_window: None,
-                reset_credits,
-            });
-        }
-    };
-
-    // Windows are optional and their position is not a stable label. Determine
-    // 5h/7d/30d from each window's duration instead of primary/secondary.
-    let primary = map_usage_window(rate.get("primary_window"));
-    let secondary = map_usage_window(rate.get("secondary_window"));
-    let usage_windows = collect_usage_windows(rate);
-
-    Ok(CodexUsageResponse {
-        account_name: auth.account_name,
-        plan_type: plan,
-        usage_windows,
-        primary_window: primary,
-        secondary_window: secondary,
-        reset_credits,
-    })
-}
-
-// --- Codex rate-limit reset credits (validity period) ---
-
-/// One banked reset credit from `/wham/rate-limit-reset-credits`.
-/// `expires_at` is an ISO-8601 UTC timestamp; we surface it so the front-end
-/// can show a countdown to when the credit expires (each credit is valid ~30d).
-#[derive(serde::Serialize, Debug, Clone)]
-pub struct ResetCreditEntry {
-    pub status: String,
-    /// ISO-8601 timestamp, e.g. "2026-07-31T20:03:43.074555Z".
-    pub expires_at: Option<String>,
-    /// ISO-8601 timestamp of when the credit was granted.
-    pub granted_at: Option<String>,
-    /// Human-readable title, e.g. "Full reset (Weekly + 5 hr)".
-    pub title: Option<String>,
-}
-
-#[derive(serde::Serialize, Debug, Clone, Default)]
-pub struct CodexResetCreditsResponse {
-    pub available_count: u32,
-    /// Soonest-expiring `available` credit (precomputed for the front-end).
-    pub next_expires_at: Option<String>,
-    /// All banked credits (available + redeemed), newest first.
-    pub credits: Vec<ResetCreditEntry>,
-}
-
-/// Fetch the separate reset-credits list endpoint. Unlike `/wham/usage` (which
-/// only carries `available_count`), this one returns per-credit `expires_at`,
-/// so we can display how long the credits are valid for. Borrowed from the
-/// open-source codex_quota.py / CodexBar pattern.
-#[tauri::command]
-pub async fn get_codex_reset_credits() -> Result<CodexResetCreditsResponse, String> {
-    let auth = resolve_codex_auth()?;
-    let resp = wham_get(
-        "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
-        &auth,
-    )
-    .await?;
-
-    if !resp.status().is_success() {
-        return Err(format!("重置券接口返回错误: HTTP {}", resp.status()));
-    }
-
-    let raw: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析重置券响应失败: {}", e))?;
-
-    let available_count = raw
-        .get("available_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-
-    let mut credits: Vec<ResetCreditEntry> = Vec::new();
-    if let Some(arr) = raw.get("credits").and_then(|v| v.as_array()) {
-        for c in arr {
-            credits.push(ResetCreditEntry {
-                status: c
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-                    .to_string(),
-                expires_at: c
-                    .get("expires_at")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                granted_at: c
-                    .get("granted_at")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                title: c
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-            });
-        }
-    }
-
-    // Soonest-expiring *available* credit → the front-end's "X 天后到期".
-    // Sort available credits by expires_at ascending and take the first.
-    let next_expires_at = credits
-        .iter()
-        .filter(|c| c.status == "available" && c.expires_at.is_some())
-        .min_by_key(|c| c.expires_at.clone().unwrap_or_default())
-        .and_then(|c| c.expires_at.clone());
-
-    Ok(CodexResetCreditsResponse {
-        available_count,
-        next_expires_at,
-        credits,
-    })
-}
-
-/// Parse the `rate_limit_reset_credits` node. Returns `None` when the node is
-/// absent or null — this is expected for plans that don't grant reset credits.
-fn map_reset_credits(node: Option<&serde_json::Value>) -> Option<ResetCredits> {
-    let obj = node?.as_object()?;
-    let available_count = obj
-        .get("available_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-    Some(ResetCredits { available_count })
-}
-
-/// Parse a single rate-limit window from the raw API value.
-/// Returns `None` when the window is missing or null — this is expected for
-/// Free accounts (no 5h/7d windows) and must not be treated as an error.
-fn map_usage_window(node: Option<&serde_json::Value>) -> Option<UsageWindow> {
-    let win = node?.as_object()?;
-    let used = win
-        .get("used_percent")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u8;
-    let after = win
-        .get("reset_after_seconds")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let at = win.get("reset_at").and_then(|v| v.as_u64()).unwrap_or(0);
-    // OpenAI exposes the window length as either "limit_window_seconds" (current)
-    // or "window_seconds" (older payloads). Fall back to 0 when absent.
-    let window_seconds = win
-        .get("limit_window_seconds")
-        .or_else(|| win.get("window_seconds"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    Some(UsageWindow {
-        used_percent: used,
-        remaining_percent: 100u8.saturating_sub(used),
-        reset_after_seconds: after,
-        reset_at: at,
-        window_seconds,
-    })
-}
-
-/// Collect every window-shaped object below `rate_limit`. Current payloads use
-/// `primary_window` and `secondary_window`; walking the object also preserves a
-/// future `monthly_window`/array instead of silently dropping the third row.
-fn collect_usage_windows(rate: &serde_json::Value) -> Vec<UsageWindow> {
-    fn visit(node: &serde_json::Value, windows: &mut Vec<UsageWindow>) {
-        if let Some(window) =
-            map_usage_window(Some(node)).filter(|window| window.window_seconds > 0)
-        {
-            windows.push(window);
-            return;
-        }
-
-        match node {
-            serde_json::Value::Object(object) => {
-                object.values().for_each(|value| visit(value, windows));
-            }
-            serde_json::Value::Array(array) => {
-                array.iter().for_each(|value| visit(value, windows));
-            }
-            _ => {}
-        }
-    }
-
-    let mut windows = Vec::new();
-    visit(rate, &mut windows);
-    windows.sort_by_key(|window| window.window_seconds);
-    windows.dedup_by_key(|window| window.window_seconds);
-    windows
+        .map_err(|_| "Codex CLI 查询任务中断".to_owned())?
 }
 
 #[derive(serde::Serialize, Debug, Clone)]
 pub struct UsageProviderAvailability {
     pub codex: bool,
-    pub claude_code: bool,
-    pub kiro: bool,
 }
-
-/// Report which quota providers have usable local credentials without making
-/// a network request. The tray uses this to select the Accounts view's current
-/// provider and to fall back only when that provider is genuinely signed out.
 #[tauri::command]
 pub fn get_usage_provider_availability() -> UsageProviderAvailability {
-    let codex = resolve_codex_auth().is_ok();
-    let claude_code = resolve_claude_oauth().is_ok();
-    let kiro = super::kiro::is_available();
-
     UsageProviderAvailability {
-        codex,
-        claude_code,
-        kiro,
+        codex: super::codex::executable().is_some(),
     }
 }
 
-// --- Claude Code quota via the official OAuth login ---------------------------
-//
-// Authentication model: Claude Code `/login` stores OAuth subscription
-// credentials in the macOS login keychain (service `Claude Code-credentials`)
-// or, on Linux/Windows and as a fallback, in
-// `<CLAUDE_CONFIG_DIR|~/.claude>/.credentials.json`. We only ever *read* these
-// (except for the explicit account-switch write-back) and never call the
-// refresh endpoint: when the ~8h access token expires we ask the user to open
-// Claude Code once so it refreshes itself, avoiding any refresh-token
-// rotation race with the official client.
-
-const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+// Claude Code credentials are used only for explicit profile switching.
+#[cfg(target_os = "macos")]
 const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
-
-#[derive(serde::Serialize, Debug, Clone)]
-pub struct ClaudeUsageResponse {
-    /// Email from `~/.claude.json` `oauthAccount.emailAddress`, display-only.
-    pub account_name: Option<String>,
-    /// `subscriptionType` from the credential JSON (`max`/`pro`/…), or
-    /// "unknown" when the credential does not carry one.
-    pub plan_type: String,
-    /// The 5-hour rate-limit window (`five_hour`).
-    pub window_5h: Option<UsageWindow>,
-    /// The weekly quota window (`seven_day`).
-    pub window_weekly: Option<UsageWindow>,
-    /// Windows in ascending order, for any UI that iterates generically.
-    pub usage_windows: Vec<UsageWindow>,
-    pub fetched_at: u64,
-}
-
-/// Resolved Claude Code OAuth credential: the bearer token plus its expiry
-/// (unix milliseconds; 0 = unknown, e.g. from the env var) and display fields.
-struct ClaudeOauth {
-    access_token: String,
-    expires_at_ms: u64,
-    subscription_type: Option<String>,
-    account_name: Option<String>,
-}
 
 /// Identity fields of the official login, from `~/.claude.json` `oauthAccount`.
 struct ClaudeOauthAccount {
@@ -1247,35 +878,12 @@ fn read_claude_oauth_credentials_raw() -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Resolve the current official Claude Code OAuth credential, read-only.
-/// Priority: `CLAUDE_CODE_OAUTH_TOKEN` env var → macOS keychain →
-/// `.credentials.json`.
-fn resolve_claude_oauth() -> Result<ClaudeOauth, String> {
-    let account_name = read_claude_oauth_account().and_then(|a| a.email);
-
-    if let Ok(token) = std::env::var("CLAUDE_CODE_OAUTH_TOKEN") {
-        let token = token.trim();
-        if !token.is_empty() {
-            return Ok(ClaudeOauth {
-                access_token: token.to_string(),
-                expires_at_ms: 0,
-                subscription_type: None,
-                account_name,
-            });
-        }
+fn resolve_claude_oauth() -> Result<(), String> {
+    if std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|s| !s.trim().is_empty()) {
+        return Ok(());
     }
-
-    if let Some(raw) = read_claude_oauth_credentials_raw() {
-        let (access_token, expires_at_ms, subscription_type) = parse_claude_credentials(&raw)?;
-        return Ok(ClaudeOauth {
-            access_token,
-            expires_at_ms,
-            subscription_type,
-            account_name,
-        });
-    }
-
-    Err("未找到 Claude Code 登录凭证。请先在 Claude Code 中运行 /login。".to_string())
+    let raw = read_claude_oauth_credentials_raw().ok_or("未找到 Claude Code 登录凭证")?;
+    parse_claude_credentials(&raw).map(|_| ())
 }
 
 /// Stable identity of the current official OAuth login: the
@@ -1380,170 +988,11 @@ fn write_claude_oauth_credentials(json: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Normalize a `utilization` value to a 0–100 integer percent. The API emits
-/// 0–100 floats; values ≤ 1 are defensively treated as a 0–1 ratio.
-fn claude_utilization_percent(node: Option<&serde_json::Value>) -> Option<u8> {
-    let raw = node?.as_f64()?;
-    let percent = if raw <= 1.0 { raw * 100.0 } else { raw };
-    Some(percent.round().clamp(0.0, 100.0) as u8)
-}
-
-/// Parse an ISO-8601 `resets_at` timestamp into unix seconds.
-fn claude_reset_unix(node: Option<&serde_json::Value>) -> Option<u64> {
-    let text = node?.as_str()?;
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .and_then(|date| u64::try_from(date.timestamp()).ok())
-}
-
-/// Build a usage window from a `{utilization, resets_at}` node. Returns `None`
-/// for absent/null windows (e.g. plans without a weekly limit).
-fn claude_build_window(
-    node: Option<&serde_json::Value>,
-    window_seconds: u64,
-    now: u64,
-) -> Option<UsageWindow> {
-    let obj = node?.as_object()?;
-    let used_percent = claude_utilization_percent(obj.get("utilization"))?;
-    let reset_at = claude_reset_unix(obj.get("resets_at")).unwrap_or(0);
-    Some(UsageWindow {
-        used_percent,
-        remaining_percent: 100u8.saturating_sub(used_percent),
-        reset_after_seconds: reset_at.saturating_sub(now),
-        reset_at,
-        window_seconds,
-    })
-}
-
-fn map_claude_usage(
-    raw: &serde_json::Value,
-    account_name: Option<String>,
-    plan_type: String,
-    fetched_at: u64,
-) -> Result<ClaudeUsageResponse, String> {
-    let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-    // five_hour → 5h window, seven_day → weekly window. Other windows
-    // (seven_day_sonnet, seven_day_opus, …) are intentionally ignored.
-    let window_5h = claude_build_window(raw.get("five_hour"), 18_000, now);
-    let window_weekly = claude_build_window(raw.get("seven_day"), 604_800, now);
-
-    let mut windows: Vec<UsageWindow> = Vec::new();
-    if let Some(ref w) = window_5h {
-        windows.push(w.clone());
-    }
-    if let Some(ref w) = window_weekly {
-        windows.push(w.clone());
-    }
-    windows.sort_by_key(|w| w.window_seconds);
-    windows.dedup_by_key(|w| w.window_seconds);
-
-    if windows.is_empty() {
-        return Err("Claude 用量响应中没有可识别的窗口数据".to_string());
-    }
-
-    Ok(ClaudeUsageResponse {
-        account_name,
-        plan_type,
-        window_5h,
-        window_weekly,
-        usage_windows: windows,
-        fetched_at,
-    })
-}
-
-async fn fetch_claude_usage() -> Result<ClaudeUsageResponse, String> {
-    let oauth = resolve_claude_oauth()?;
-
-    // Read-only token policy: never refresh. When the access token has
-    // expired, Claude Code itself refreshes it the next time it runs.
-    if oauth.expires_at_ms > 0 {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        if oauth.expires_at_ms <= now_ms {
-            return Err("登录态已过期，请打开一次 Claude Code 刷新后重试".to_string());
-        }
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("构建 Claude 用量请求失败: {e}"))?;
-
-    let response = client
-        .get(CLAUDE_USAGE_URL)
-        .header("Authorization", format!("Bearer {}", oauth.access_token))
-        .header("anthropic-beta", "oauth-2025-04-20")
-        // The endpoint 401s without a Claude Code user-agent.
-        .header("User-Agent", "claude-code/2.1.80")
-        .header("Content-Type", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("请求 Claude 用量接口失败: {e}"))?;
-    let status = response.status();
-
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err("Claude 用量接口请求过于频繁（HTTP 429），请稍后再试".to_string());
-    }
-    if !status.is_success() {
-        return Err(format!("Claude 用量接口返回错误: HTTP {status}"));
-    }
-
-    let raw: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| format!("解析 Claude 用量响应失败: {e}"))?;
-
-    map_claude_usage(
-        &raw,
-        oauth.account_name,
-        oauth
-            .subscription_type
-            .unwrap_or_else(|| "unknown".to_string()),
-        u64::try_from(Utc::now().timestamp()).unwrap_or(0),
-    )
-}
-
-/// Claude Code usage from the official OAuth login. Shared by the Accounts
-/// view and tray popup.
-///
-/// When `force` is false/omitted, returns the in-memory cache if it is younger
-/// than 10 minutes. Manual refresh buttons should pass `force: true`.
-#[tauri::command]
-pub async fn get_claude_usage(force: Option<bool>) -> Result<ClaudeUsageResponse, String> {
-    let force = force.unwrap_or(false);
-    let now = usage_unix_now();
-    if !force {
-        if let Ok(guard) = CLAUDE_USAGE_CACHE.lock() {
-            if let Some(entry) = guard.as_ref() {
-                if usage_cache_is_fresh(entry.fetched_at, now) {
-                    let mut usage = entry.data.clone();
-                    apply_claude_usage_timers(&mut usage, now);
-                    return Ok(usage);
-                }
-            }
-        }
-    }
-
-    let usage = fetch_claude_usage().await?;
-    if let Ok(mut guard) = CLAUDE_USAGE_CACHE.lock() {
-        *guard = Some(UsageCacheEntry {
-            fetched_at: usage.fetched_at.max(now),
-            data: usage.clone(),
-        });
-    }
-    Ok(usage)
-}
-
 async fn fetch_codex_tray_snapshot() -> Result<CodexTraySnapshot, String> {
-    let (usage_result, credits_result) =
-        futures_util::future::join(get_codex_usage(), get_codex_reset_credits()).await;
-    let usage = usage_result?;
+    let usage = get_codex_usage().await?;
     let now = usage_unix_now();
     Ok(CodexTraySnapshot {
         usage,
-        reset_credits: credits_result.ok(),
         last_query_at: now,
     })
 }
@@ -1603,34 +1052,6 @@ mod tests {
         assert!(decode_jwt_payload("not-a-jwt").is_none());
         assert!(decode_jwt_payload("only.onepart").is_none());
         assert!(decode_jwt_payload("").is_none());
-    }
-
-    #[test]
-    fn collect_usage_windows_keeps_5h_7d_and_30d_when_present() {
-        let window = |used_percent: u64, seconds: u64| {
-            serde_json::json!({
-                "used_percent": used_percent,
-                "reset_after_seconds": seconds / 2,
-                "reset_at": 123,
-                "limit_window_seconds": seconds
-            })
-        };
-        let rate = serde_json::json!({
-            "primary_window": window(39, 18_000),
-            "secondary_window": window(61, 604_800),
-            "additional_windows": [window(12, 2_592_000)],
-            "ignored": { "used_percent": 99 }
-        });
-
-        let windows = collect_usage_windows(&rate);
-        assert_eq!(windows.len(), 3);
-        assert_eq!(
-            windows
-                .iter()
-                .map(|window| window.window_seconds)
-                .collect::<Vec<_>>(),
-            vec![18_000, 604_800, 2_592_000]
-        );
     }
 
     const CODEX_AUTH: &str = r#"{
@@ -1742,81 +1163,6 @@ mod tests {
         assert!(parse_claude_credentials(r#"{"claudeAiOauth": {"accessToken": "  "}}"#).is_err());
         // Not JSON at all.
         assert!(parse_claude_credentials("not json").is_err());
-    }
-
-    #[test]
-    fn claude_utilization_accepts_ratio_and_percent() {
-        // 0–1 ratio form is scaled to percent.
-        assert_eq!(
-            claude_utilization_percent(Some(&serde_json::json!(0.25))),
-            Some(25)
-        );
-        // 0–100 float form is used as-is.
-        assert_eq!(
-            claude_utilization_percent(Some(&serde_json::json!(25.0))),
-            Some(25)
-        );
-        assert_eq!(
-            claude_utilization_percent(Some(&serde_json::json!(99.6))),
-            Some(100)
-        );
-        // Non-numeric nodes yield None.
-        assert!(claude_utilization_percent(Some(&serde_json::json!("25"))).is_none());
-        assert!(claude_utilization_percent(None).is_none());
-    }
-
-    #[test]
-    fn claude_reset_unix_parses_iso8601() {
-        let ts = claude_reset_unix(Some(&serde_json::json!("2030-01-01T00:00:00Z")))
-            .expect("should parse ISO-8601");
-        assert_eq!(ts, 1_893_456_000);
-        // Fractional seconds and offsets are accepted too.
-        let with_fraction =
-            claude_reset_unix(Some(&serde_json::json!("2030-01-01T00:00:00.123456+00:00")));
-        assert_eq!(with_fraction, Some(1_893_456_000));
-        assert!(claude_reset_unix(Some(&serde_json::json!("not a date"))).is_none());
-        assert!(claude_reset_unix(Some(&serde_json::json!(123))).is_none());
-    }
-
-    #[test]
-    fn claude_map_usage_builds_5h_and_weekly_windows() {
-        let raw = serde_json::json!({
-            "five_hour": {"utilization": 25.0, "resets_at": "2030-01-01T00:00:00Z"},
-            "seven_day": {"utilization": 0.5, "resets_at": "2030-01-08T00:00:00Z"},
-            "seven_day_sonnet": {"utilization": 10.0, "resets_at": "2030-01-08T00:00:00Z"}
-        });
-
-        let resp = map_claude_usage(&raw, Some("user@example.com".to_string()), "max".into(), 1)
-            .expect("should map");
-        assert_eq!(resp.plan_type, "max");
-        assert_eq!(resp.account_name.as_deref(), Some("user@example.com"));
-        assert_eq!(resp.usage_windows.len(), 2);
-        // Sorted ascending: 5h before weekly; sonnet window ignored.
-        assert_eq!(resp.usage_windows[0].window_seconds, 18_000);
-        assert_eq!(resp.usage_windows[0].used_percent, 25);
-        assert_eq!(resp.usage_windows[0].remaining_percent, 75);
-        assert_eq!(resp.usage_windows[0].reset_at, 1_893_456_000);
-        assert_eq!(resp.usage_windows[1].window_seconds, 604_800);
-        // Ratio form 0.5 → 50%.
-        assert_eq!(resp.usage_windows[1].used_percent, 50);
-        assert!(resp.window_5h.is_some());
-        assert!(resp.window_weekly.is_some());
-    }
-
-    #[test]
-    fn claude_map_usage_skips_null_windows() {
-        let raw = serde_json::json!({
-            "five_hour": {"utilization": 10.0, "resets_at": "2030-01-01T00:00:00Z"},
-            "seven_day": null
-        });
-        let resp = map_claude_usage(&raw, None, "pro".into(), 1).expect("should map");
-        assert!(resp.window_5h.is_some());
-        assert!(resp.window_weekly.is_none());
-        assert_eq!(resp.usage_windows.len(), 1);
-
-        // No usable windows at all is an error.
-        let empty = serde_json::json!({"five_hour": null, "seven_day": null});
-        assert!(map_claude_usage(&empty, None, "pro".into(), 1).is_err());
     }
 
     // --- Claude Code switch: profile kind + env token removal ---

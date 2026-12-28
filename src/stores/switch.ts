@@ -2,9 +2,9 @@ import { listen } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as api from '@/lib/api'
-import type { ClaudeUsage, CodexUsage, CodexResetCredits, DeepSeekSettings, DeepSeekUsage, KiroUsage, UsageMonitorSettings } from '@/lib/api'
+import type { CodexUsage, DeepSeekSettings, DeepSeekUsage, UsageMonitorSettings } from '@/lib/api'
 
-export const VALID_SWITCH_AGENTS = ['codex', 'claude-code', 'kiro', 'deepseek']
+export const VALID_SWITCH_AGENTS = ['codex', 'claude-code', 'deepseek']
 
 export const useSwitchStore = defineStore('switch', () => {
   const initialAgent = localStorage.getItem('ah-switch-agent')
@@ -25,20 +25,6 @@ export const useSwitchStore = defineStore('switch', () => {
   const codexUsageError = ref<string | null>(null)
   const codexUsageLastQuery = ref<number>(0)
 
-  // Codex rate-limit reset credits + their validity period. Fetched in the
-  // same snapshot as usage; failure here must NOT blank out the usage data.
-  const codexResetCredits = ref<CodexResetCredits | null>(null)
-
-  // Claude Code official-login (OAuth subscription) usage. Independent of the
-  // switchable custom-token pool: this always reflects the official /login
-  // account whose credentials live in the keychain/credentials file.
-  const claudeUsage = ref<ClaudeUsage | null>(null)
-  const claudeUsageLoading = ref(false)
-  const claudeUsageError = ref<string | null>(null)
-  const claudeUsageLastQuery = ref<number>(0)
-  /** Local OAuth credential presence; null until the first check runs. */
-  const claudeUsageAvailable = ref<boolean | null>(null)
-
   // DeepSeek: the key is auto-read from DeepSeek Harness's own credential
   // layering (env → ~/.dsh/.credentials.yaml → ~/.dsh/.env); we only query
   // the official /user/balance endpoint with it. Read-only.
@@ -47,12 +33,6 @@ export const useSwitchStore = defineStore('switch', () => {
   const deepseekUsageLoading = ref(false)
   const deepseekUsageError = ref<string | null>(null)
   const deepseekUsageLastQuery = ref<number>(0)
-
-  // Kiro / Kiro CLI usage and plan credit limits.
-  const kiroUsage = ref<KiroUsage | null>(null)
-  const kiroUsageLoading = ref(false)
-  const kiroUsageError = ref<string | null>(null)
-  const kiroUsageLastQuery = ref<number>(0)
 
   // Edit modal state
   const editModalOpen = ref(false)
@@ -69,6 +49,7 @@ export const useSwitchStore = defineStore('switch', () => {
   const clearActiveLoading = ref(false)
 
   async function selectAgent(agentType: string) {
+    if (!VALID_SWITCH_AGENTS.includes(agentType)) return
     selectedAgent.value = agentType
     localStorage.setItem('ah-switch-agent', agentType)
     // Share the selection with the tray popup (backend memory + event).
@@ -93,6 +74,7 @@ export const useSwitchStore = defineStore('switch', () => {
   const monitorLimit = computed(() => monitorSettings.value?.monitorLimit ?? 6)
   /** Absent key = paused (default off). */
   function isAgentListened(agent: string) {
+    if (agent !== 'codex' && agent !== 'deepseek') return false
     return monitorSettings.value?.listening?.[agent] ?? false
   }
   async function loadMonitorSettings() {
@@ -107,6 +89,7 @@ export const useSwitchStore = defineStore('switch', () => {
     monitorSettings.value = await api.setUsageMonitorLimit(limit)
   }
   async function setAgentListening(agent: string, enabled: boolean) {
+    if (agent !== 'codex' && agent !== 'deepseek') return
     monitorSettings.value = await api.setUsageAgentListening(agent, enabled)
   }
 
@@ -119,41 +102,12 @@ export const useSwitchStore = defineStore('switch', () => {
     try {
       const snapshot = await api.getCodexTrayUsage(force)
       codexUsage.value = snapshot.usage
-      codexResetCredits.value = snapshot.reset_credits
       codexUsageLastQuery.value = snapshot.last_query_at * 1000
     } catch (reason: any) {
       codexUsageError.value = String(reason?.message || reason)
       codexUsage.value = null
-      codexResetCredits.value = null
     } finally {
       codexUsageLoading.value = false
-    }
-  }
-
-
-  async function refreshClaudeUsage(force = false) {
-    if (selectedAgent.value !== 'claude-code' || claudeUsageLoading.value) return
-    claudeUsageLoading.value = true
-    claudeUsageError.value = null
-    try {
-      // Local credential check first (no network): without OAuth credentials
-      // the query would only fail, so skip it and let the panel show a quiet
-      // sign-in hint instead of an error banner.
-      const availability = await api.getUsageProviderAvailability()
-      claudeUsageAvailable.value = availability.claude_code
-      if (!availability.claude_code) {
-        claudeUsage.value = null
-        claudeUsageLastQuery.value = 0
-        return
-      }
-      claudeUsage.value = await api.getClaudeUsage(force)
-      claudeUsageLastQuery.value = (claudeUsage.value.fetched_at || Math.floor(Date.now() / 1000)) * 1000
-    } catch (reason: any) {
-      claudeUsageError.value = String(reason?.message || reason)
-      claudeUsage.value = null
-      claudeUsageLastQuery.value = 0
-    } finally {
-      claudeUsageLoading.value = false
     }
   }
 
@@ -188,22 +142,6 @@ export const useSwitchStore = defineStore('switch', () => {
     }
   }
 
-  async function refreshKiroUsage(force = false) {
-    if (selectedAgent.value !== 'kiro' || kiroUsageLoading.value) return
-    kiroUsageLoading.value = true
-    kiroUsageError.value = null
-    try {
-      kiroUsage.value = await api.getKiroUsage(force)
-      kiroUsageLastQuery.value = (kiroUsage.value.fetched_at || Math.floor(Date.now() / 1000)) * 1000
-    } catch (reason: any) {
-      kiroUsageError.value = String(reason?.message || reason)
-      kiroUsage.value = null
-      kiroUsageLastQuery.value = 0
-    } finally {
-      kiroUsageLoading.value = false
-    }
-  }
-
   // The tray popup emits `usage-refreshed` after a successful query; re-pull
   // the shared backend cache (force=false, already fresh) so an open Accounts
   // view shows the same numbers. Refreshers no-op for non-selected agents.
@@ -214,14 +152,12 @@ export const useSwitchStore = defineStore('switch', () => {
     try {
       await listen<{ provider: string }>('usage-refreshed', event => {
         if (event.payload.provider === 'codex') void refreshCodexUsage(false)
-        if (event.payload.provider === 'claude-code') void refreshClaudeUsage(false)
-        if (event.payload.provider === 'kiro') void refreshKiroUsage(false)
       })
       // Tray-side settings changes (interval slider, provider tabs) land here.
       await listen<UsageMonitorSettings>('usage-monitor-settings-changed', event => {
         monitorSettings.value = event.payload
         const shared = event.payload.selectedAgent
-        if (shared && shared !== selectedAgent.value) void selectAgent(shared)
+        if (shared && VALID_SWITCH_AGENTS.includes(shared) && shared !== selectedAgent.value) void selectAgent(shared)
       })
       monitorSettings.value ??= await api.getUsageMonitorSettings()
     } catch {
@@ -231,11 +167,10 @@ export const useSwitchStore = defineStore('switch', () => {
 
   async function loadProfiles() {
     if (!selectedAgent.value) return
-    // Codex, Kiro, and DeepSeek are read-only: one current
+    // Codex and DeepSeek are read-only: one current
     // CLI account (or a single locally-stored API key), no profile pool.
     if (
       selectedAgent.value === 'codex'
-      || selectedAgent.value === 'kiro'
       || selectedAgent.value === 'deepseek'
     ) {
       profiles.value = []
@@ -263,8 +198,6 @@ export const useSwitchStore = defineStore('switch', () => {
     const agent = selectedAgent.value
     if (!agent || !isAgentListened(agent)) return
     if (agent === 'codex') await refreshCodexUsage(false)
-    if (agent === 'claude-code') await refreshClaudeUsage(false)
-    if (agent === 'kiro') await refreshKiroUsage(false)
     if (agent === 'deepseek') {
       await loadDeepseekSettings()
       await refreshDeepseekUsage(false)
@@ -314,7 +247,6 @@ export const useSwitchStore = defineStore('switch', () => {
       await loadProfiles()
       if (selectedAgent.value === 'codex') {
         codexUsage.value = null
-        codexResetCredits.value = null
         codexUsageLastQuery.value = 0
       }
       clearActiveModalOpen.value = false
@@ -344,14 +276,12 @@ export const useSwitchStore = defineStore('switch', () => {
     selectedAgent, profiles, currentKey, addFormOpen, switchConfirmId,
     editModalOpen, editingProfileId, editNote, editContent, editContentLoading, editSaving, deleteArmed,
     clearActiveModalOpen, clearActiveLoading,
-    codexUsage, codexUsageLoading, codexUsageError, codexUsageLastQuery, codexResetCredits,
-    claudeUsage, claudeUsageLoading, claudeUsageError, claudeUsageLastQuery, claudeUsageAvailable,
+    codexUsage, codexUsageLoading, codexUsageError, codexUsageLastQuery,
     deepseekSettings, deepseekUsage, deepseekUsageLoading, deepseekUsageError, deepseekUsageLastQuery,
-    kiroUsage, kiroUsageLoading, kiroUsageError, kiroUsageLastQuery,
     monitorSettings, refreshMinutes, monitorLimit, isAgentListened,
     loadMonitorSettings, updateRefreshMinutes, updateMonitorLimit, setAgentListening,
     selectAgent, loadProfiles, loadSelectedAgent, openEditModal, closeEditModal, resetState,
-    refreshCodexUsage, refreshClaudeUsage, refreshKiroUsage,
+    refreshCodexUsage,
     loadDeepseekSettings, refreshDeepseekUsage,
     openClearActiveModal, closeClearActiveModal, deleteActiveAuth,
   }

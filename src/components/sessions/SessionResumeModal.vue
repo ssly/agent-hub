@@ -141,7 +141,7 @@ watch(() => props.show, async open => {
   white-space: nowrap;
 }
 .ah-resume-row__hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-4);
   white-space: nowrap;
 }
@@ -174,7 +174,7 @@ watch(() => props.show, async open => {
 }
 .ah-resume-command__note {
   margin: 2px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-4);
 }
 </style>

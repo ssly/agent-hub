@@ -162,24 +162,24 @@ fn build_html(platform_id: &str, locale: &str, conversations: &[ExportConversati
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
   <title>{title}</title>
   <style>
-    :root {{ color-scheme: light; --paper:#f4f1eb; --panel:#fffefa; --ink:#1e2a32; --muted:#6c7478; --line:#dedbd4; --accent:#356f7b; --accent-soft:#e5f0f1; --user:#fff7df; --assistant:#edf4f5; --shadow:0 18px 54px rgba(30,42,50,.10); }}
+    :root {{ color-scheme: light; --paper:#FAF8F4; --panel:#FFFEFA; --ink:#1A241E; --muted:#5B6B62; --line:#E2DDD3; --accent:#1D4436; --accent-soft:#EAEFE9; --user:#F6F0E1; --assistant:#F2F5F2; --shadow:0 18px 54px rgba(27,59,46,.08); }}
     * {{ box-sizing:border-box; }}
     html,body {{ margin:0; min-height:100%; background:var(--paper); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }}
     button,input {{ font:inherit; }}
     .layout {{ min-height:100vh; display:grid; grid-template-columns:310px minmax(0,1fr); }}
-    .sidebar {{ position:sticky; top:0; height:100vh; display:flex; flex-direction:column; padding:24px 18px; background:#17313a; color:#fff; overflow:hidden; }}
-    .brand {{ margin:0; font-size:12px; font-weight:800; letter-spacing:.18em; color:#9fc5ca; }}
+    .sidebar {{ position:sticky; top:0; height:100vh; display:flex; flex-direction:column; padding:24px 18px; background:#142923; color:#F6EED9; overflow:hidden; }}
+    .brand {{ margin:0; font-size:12px; font-weight:800; letter-spacing:.18em; color:#EBC76E; }}
     .sidebar h1 {{ margin:10px 0 6px; font-size:24px; line-height:1.25; }}
-    .summary {{ margin:0 0 18px; color:#b9c9cc; font-size:13px; }}
-    .search {{ width:100%; margin-bottom:14px; padding:10px 12px; border:1px solid #45616a; border-radius:2px; outline:none; color:#fff; background:#23434d; }}
-    .search:focus {{ border-color:#94c3c9; box-shadow:0 0 0 3px rgba(148,195,201,.15); }}
+    .summary {{ margin:0 0 18px; color:#B2C4BA; font-size:13px; }}
+    .search {{ width:100%; margin-bottom:14px; padding:10px 12px; border:1px solid #355447; border-radius:2px; outline:none; color:#F6EED9; background:#1D352D; }}
+    .search:focus {{ border-color:#EBC76E; box-shadow:0 0 0 3px rgba(235,199,110,.18); }}
     .session-nav {{ display:flex; flex-direction:column; gap:7px; overflow:auto; padding-right:3px; }}
-    .session-link {{ width:100%; padding:11px 12px; border:0; border-radius:2px; color:#cddadd; background:transparent; text-align:left; cursor:pointer; }}
-    .session-link:hover {{ background:#264851; }}
-    .session-link.active {{ color:#fff; background:#356f7b; }}
+    .session-link {{ width:100%; padding:11px 12px; border:0; border-radius:2px; color:#D5E0D9; background:transparent; text-align:left; cursor:pointer; }}
+    .session-link:hover {{ background:#223E34; }}
+    .session-link.active {{ color:#FAF8F4; background:#254A3C; box-shadow:inset 3px 0 0 #EBC76E; }}
     .session-link strong {{ display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }}
     .session-link span {{ display:block; margin-top:4px; color:inherit; opacity:.7; font-size:11px; }}
-    .no-results {{ display:none; padding:18px 10px; color:#b9c9cc; font-size:13px; }}
+    .no-results {{ display:none; padding:18px 10px; color:#B2C4BA; font-size:13px; }}
     .content {{ width:min(1020px,100%); margin:0 auto; padding:42px 44px 80px; }}
     .session-view {{ display:none; }}
     .session-view.active {{ display:block; }}
@@ -187,7 +187,7 @@ fn build_html(platform_id: &str, locale: &str, conversations: &[ExportConversati
     .eyebrow {{ margin:0 0 8px; color:var(--accent); font-size:12px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }}
     .session-header h2 {{ margin:0 0 14px; font-size:30px; line-height:1.25; overflow-wrap:anywhere; }}
     .meta {{ display:flex; flex-wrap:wrap; gap:8px; }}
-    .meta span {{ padding:5px 9px; border-radius:2px; background:#f0efeb; color:var(--muted); font-size:12px; }}
+    .meta span {{ padding:5px 9px; border-radius:2px; background:#F2EFE9; color:var(--muted); font-size:12px; }}
     .conversation {{ display:flex; flex-direction:column; gap:18px; }}
     .message {{ max-width:88%; }}
     .message.user {{ align-self:flex-end; }}
@@ -195,10 +195,10 @@ fn build_html(platform_id: &str, locale: &str, conversations: &[ExportConversati
     .message-head {{ display:flex; align-items:center; gap:8px; margin:0 10px 6px; color:var(--muted); font-size:12px; }}
     .message.user .message-head {{ justify-content:flex-end; }}
     .role {{ font-weight:800; color:var(--ink); }}
-    .bubble {{ padding:18px 20px; border:1px solid var(--line); border-radius:4px; background:var(--assistant); box-shadow:0 8px 24px rgba(30,42,50,.06); overflow-wrap:anywhere; }}
+    .bubble {{ padding:18px 20px; border:1px solid var(--line); border-radius:4px; background:var(--assistant); box-shadow:0 8px 24px rgba(27,59,46,.05); overflow-wrap:anywhere; }}
     .user .bubble {{ background:var(--user); border-top-right-radius:2px; }}
     .assistant .bubble {{ border-top-left-radius:2px; }}
-    .thinking {{ margin:0 0 12px; padding:8px 10px; border-radius:2px; background:#eef2f2; color:var(--muted); }}
+    .thinking {{ margin:0 0 12px; padding:8px 10px; border-radius:2px; background:#EEF1EC; color:var(--muted); }}
     .thinking:last-child {{ margin-bottom: 0; }}
     .thinking summary {{ cursor:pointer; font-size:12px; font-weight:700; user-select:none; }}
     .thinking pre {{ margin:8px 0 0; padding:0; overflow:visible; border-radius:0; color:var(--muted); background:transparent; font:12.5px/1.65 inherit; white-space:pre-wrap; }}
@@ -223,20 +223,20 @@ fn build_html(platform_id: &str, locale: &str, conversations: &[ExportConversati
       font-size:0.88em;
       padding:2px 5px;
       border-radius:2px;
-      background:rgba(0,0,0,0.06);
-      color:#b33917;
+      background:rgba(27,59,46,0.06);
+      color:#A6443A;
     }}
     .user .md-body code {{
-      background:rgba(0,0,0,0.05);
-      color:#9c2e10;
+      background:rgba(27,59,46,0.05);
+      color:#8E362D;
     }}
     .md-body pre {{
       margin:0.8em 0;
       padding:14px 16px;
       overflow-x:auto;
       border-radius:4px;
-      background:#172b33;
-      color:#e8eef0;
+      background:#142923;
+      color:#F6EED9;
       font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
       font-size:12.5px;
       line-height:1.6;

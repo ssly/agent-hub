@@ -127,7 +127,7 @@ async function handleToggle(plugin: ClaudeCodePlugin) {
 }
 .ah-cc-plugin:last-child { border-bottom: 0; }
 .ah-cc-plugin:hover { background: var(--hover); }
-.ah-cc-plugin.is-disabled { opacity: .68; }
+.ah-cc-plugin.is-disabled .ah-cc-plugin__name { color: var(--ink-3); font-weight: 500; }
 .ah-cc-plugin__status {
   width: 7px;
   height: 7px;
@@ -163,7 +163,7 @@ async function handleToggle(plugin: ClaudeCodePlugin) {
   gap: 4px 10px;
   color: var(--ink-4);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .ah-cc-plugin__scope {
   padding: 0 5px;
@@ -173,12 +173,12 @@ async function handleToggle(plugin: ClaudeCodePlugin) {
 }
 .ah-plugin-switch {
   position: relative;
-  width: 34px;
-  height: 20px;
+  width: 40px;
+  height: 24px;
   flex-shrink: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--border);
+  background: var(--control-line);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-soft), opacity var(--dur-fast) var(--ease-soft);
 }
@@ -189,14 +189,14 @@ async function handleToggle(plugin: ClaudeCodePlugin) {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .18);
   transition: transform var(--dur-fast) var(--ease-soft);
 }
-.ah-plugin-switch.is-on .ah-plugin-switch__thumb { transform: translateX(14px); }
+.ah-plugin-switch.is-on .ah-plugin-switch__thumb { transform: translateX(16px); }
 
 @media (max-width: 720px) {
   .ah-cc-plugin { padding-inline: 12px; }

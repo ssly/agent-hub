@@ -100,7 +100,7 @@ function componentsLabel(plugin: ZCodePlugin) {
   transition: background var(--dur-fast) var(--ease-soft), opacity var(--dur-fast) var(--ease-soft);
 }
 .ah-zc-plugin:hover { background: var(--hover); }
-.ah-zc-plugin.is-missing { opacity: .68; }
+.ah-zc-plugin.is-missing .ah-zc-plugin__name { color: var(--ink-3); font-weight: 500; }
 .ah-zc-plugin__status {
   width: 7px;
   height: 7px;
@@ -126,7 +126,7 @@ function componentsLabel(plugin: ZCodePlugin) {
   border-radius: var(--radius-pill);
   background: var(--sunken);
   color: var(--ink-4);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .ah-zc-plugin__badge.is-installed { color: var(--success); }
 .ah-zc-plugin__description {
@@ -146,7 +146,7 @@ function componentsLabel(plugin: ZCodePlugin) {
   gap: 4px 10px;
   color: var(--ink-4);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

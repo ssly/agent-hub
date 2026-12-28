@@ -112,18 +112,18 @@ function formatReset(resetAt: number) {
             <rect :x="CX" y="0" :width="CX" height="180" />
           </clipPath>
 
-          <!-- HP Liquid Gradient (Muted Terracotta/Brick Red) -->
+          <!-- HP Liquid Gradient (Terracotta Cinnabar) -->
           <linearGradient :id="gradRedId" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="var(--tray-orb-hp-light, #CF7E77)" stop-opacity="0.95" />
-            <stop offset="45%" stop-color="var(--tray-orb-hp-mid, #B0524A)" stop-opacity="0.90" />
-            <stop offset="100%" stop-color="var(--tray-orb-hp-dark, #7A332D)" stop-opacity="0.95" />
+            <stop offset="0%" stop-color="var(--tray-orb-hp-light, #D98B80)" stop-opacity="0.95" />
+            <stop offset="45%" stop-color="var(--tray-orb-hp-mid, #B44E43)" stop-opacity="0.90" />
+            <stop offset="100%" stop-color="var(--tray-orb-hp-dark, #7B2E26)" stop-opacity="0.95" />
           </linearGradient>
 
-          <!-- MP Liquid Gradient (Muted Slate/Steel Blue) -->
+          <!-- MP Liquid Gradient (Forest Pine) -->
           <linearGradient :id="gradBlueId" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="var(--tray-orb-mp-light, #5E8CAE)" stop-opacity="0.95" />
-            <stop offset="45%" stop-color="var(--tray-orb-mp-mid, #3A6B8C)" stop-opacity="0.90" />
-            <stop offset="100%" stop-color="var(--tray-orb-mp-dark, #224762)" stop-opacity="0.95" />
+            <stop offset="0%" stop-color="var(--tray-orb-mp-light, #5E9C80)" stop-opacity="0.95" />
+            <stop offset="45%" stop-color="var(--tray-orb-mp-mid, #255643)" stop-opacity="0.90" />
+            <stop offset="100%" stop-color="var(--tray-orb-mp-dark, #143326)" stop-opacity="0.95" />
           </linearGradient>
 
           <!-- Inner Sphere Vignette / 3D Depth Shade -->
@@ -229,7 +229,7 @@ function formatReset(resetAt: number) {
 
 /* Chamber Background */
 .orb-chamber-bg {
-  fill: var(--tray-inset, var(--tray-sunken, #1A1F2C));
+  fill: var(--tray-inset, var(--tray-sunken, #10221D));
 }
 
 /* Fluid Tank */
@@ -311,10 +311,10 @@ function formatReset(resetAt: number) {
 
 /* Tones for legend */
 .tone-hp {
-  color: var(--tray-orb-hp-mid, #B0524A);
+  color: var(--tray-orb-hp-mid, #B44E43);
 }
 .tone-mp {
-  color: var(--tray-orb-mp-mid, #3A6B8C);
+  color: var(--tray-orb-mp-mid, #255643);
 }
 
 /* Per-window legend rows */
@@ -335,7 +335,7 @@ function formatReset(resetAt: number) {
   align-items: center;
   column-gap: 7px;
   row-gap: 1px;
-  font-size: 11px;
+  font-size: 12px;
   cursor: default;
 }
 .legend-dot {

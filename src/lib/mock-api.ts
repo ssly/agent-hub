@@ -428,7 +428,7 @@ export async function exportSessionsHtml(
       <p><strong>${isZh ? '用户' : 'User'}：</strong>${id}</p>
       <p><strong>Agent：</strong>${isZh ? '这是浏览器调试模式生成的导出预览。' : 'This export preview was generated in web debug mode.'}</p>
     </section>`).join('')
-  const html = `<!doctype html><html lang="${isZh ? 'zh-CN' : 'en'}"><meta charset="utf-8"><title>${title}</title><style>body{max-width:900px;margin:40px auto;padding:0 20px;font:16px/1.7 system-ui;color:#1e2a32}section{margin:20px 0;padding:20px;border:1px solid #ddd;border-radius:4px;background:#fff}</style><body><h1>${title}</h1><p>${platformId}</p>${sessions}</body></html>`
+  const html = `<!doctype html><html lang="${isZh ? 'zh-CN' : 'en'}"><meta charset="utf-8"><title>${title}</title><style>body{max-width:900px;margin:40px auto;padding:0 20px;font:16px/1.7 system-ui;color:#1A241E;background:#FAF8F4}section{margin:20px 0;padding:20px;border:1px solid #DFDBD2;border-radius:4px;background:#FFFEFA}</style><body><h1>${title}</h1><p>${platformId}</p>${sessions}</body></html>`
   if (typeof document !== 'undefined') {
     const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
     const link = document.createElement('a')
@@ -547,34 +547,6 @@ export async function getCodexUsage() {
     ],
     primary_window: { used_percent: 5, remaining_percent: 95, reset_after_seconds: 2505600, reset_at: 1782799999, window_seconds: 2592000 },
     secondary_window: null,
-    reset_credits: { available_count: 1 },
-  }
-}
-export async function getCodexResetCredits() {
-  await delay()
-  // Simulate multiple banked credits to exercise the per-card layout:
-  //   - one available, expiring in ~28d (the soonest one)
-  //   - one already redeemed
-  const availGranted = new Date(Date.now() - 2 * 86400_000).toISOString()
-  const availExpires = new Date(Date.now() + 28 * 86400_000).toISOString()
-  const usedGranted = new Date(Date.now() - 10 * 86400_000).toISOString()
-  return {
-    available_count: 1,
-    next_expires_at: availExpires,
-    credits: [
-      {
-        status: 'available',
-        expires_at: availExpires,
-        granted_at: availGranted,
-        title: 'Full reset (Weekly + 5 hr)',
-      },
-      {
-        status: 'redeemed',
-        expires_at: null,
-        granted_at: usedGranted,
-        title: 'Full reset (Weekly + 5 hr)',
-      },
-    ],
   }
 }
 // In-memory mock cache mirrors the real 10-minute backend TTL.
@@ -591,7 +563,6 @@ export async function getCodexTrayUsage(force = false) {
   }
   await delay()
   const now = Math.floor(Date.now() / 1000)
-  const expiries = [46, 118, 190, 262].map(hours => new Date(Date.now() + hours * 3600_000).toISOString())
   const payload = {
     usage: {
       account_name: 'codex@example.com',
@@ -603,17 +574,6 @@ export async function getCodexTrayUsage(force = false) {
       ],
       primary_window: { used_percent: 39, remaining_percent: 61, reset_after_seconds: 7740, reset_at: now + 7740, window_seconds: 18000 },
       secondary_window: { used_percent: 61, remaining_percent: 39, reset_after_seconds: 291600, reset_at: now + 291600, window_seconds: 604800 },
-      reset_credits: { available_count: 4 },
-    },
-    reset_credits: {
-      available_count: 4,
-      next_expires_at: expiries[0],
-      credits: expiries.map(expiresAt => ({
-        status: 'available',
-        expires_at: expiresAt,
-        granted_at: null,
-        title: 'Full reset (Weekly + 5 hr)',
-      })),
     },
     last_query_at: now,
   }
@@ -621,7 +581,7 @@ export async function getCodexTrayUsage(force = false) {
   return structuredClone(payload)
 }
 export async function getUsageProviderAvailability() {
-  return { codex: true, claude_code: true, kiro: true }
+  return { codex: true }
 }
 export async function resizeUsageTray() {}
 export async function closeUsageTray() {}
@@ -687,40 +647,6 @@ export async function setEnabledAgents(agentIds: string[]): Promise<SupportedAge
   return structuredClone(mockSupportedAgents)
 }
 
-let mockClaudeUsage: { at: number; data: any } | null = null
-export async function getClaudeUsage(force = false) {
-  if (!force && mockCacheFresh(mockClaudeUsage)) {
-    return structuredClone(mockClaudeUsage!.data)
-  }
-  await delay()
-  const now = Math.floor(Date.now() / 1000)
-  const window5h = {
-    used_percent: 12,
-    remaining_percent: 88,
-    reset_after_seconds: 3_600 * 2,
-    reset_at: now + 3_600 * 2,
-    window_seconds: 18_000,
-  }
-  const windowWeekly = {
-    used_percent: 31,
-    remaining_percent: 69,
-    reset_after_seconds: 86_400 * 5,
-    reset_at: now + 86_400 * 5,
-    window_seconds: 604_800,
-  }
-  const payload = {
-    account_name: 'demo@anthropic.com',
-    plan_type: 'max',
-    window_5h: window5h,
-    window_weekly: windowWeekly,
-    usage_windows: [window5h, windowWeekly],
-    fetched_at: now,
-  }
-  mockClaudeUsage = { at: Date.now(), data: payload }
-  return structuredClone(payload)
-}
-
-
 // DeepSeek: key comes from DeepSeek Harness's own credential layering
 // (env / ~/.dsh/.credentials.yaml / ~/.dsh/.env); web-debug pretends the
 // harness key exists. Balance payload mirrors the official /user/balance
@@ -744,35 +670,6 @@ export async function getDeepseekUsage(force = false) {
     fetched_at: Math.floor(Date.now() / 1000),
   }
   mockDeepseekUsage = { at: Date.now(), data: payload }
-  return structuredClone(payload)
-}
-
-let mockKiroUsage: { at: number; data: any } | null = null
-export async function getKiroUsage(force = false) {
-  if (!force && mockCacheFresh(mockKiroUsage)) {
-    return structuredClone(mockKiroUsage!.data)
-  }
-  await delay()
-  const now = Math.floor(Date.now() / 1000)
-  const windowMonth = {
-    used_percent: 20,
-    remaining_percent: 80,
-    reset_after_seconds: 86_400 * 20,
-    reset_at: now + 86_400 * 20,
-    window_seconds: 2_592_000,
-  }
-  const payload = {
-    account_name: 'kiro-user',
-    plan_type: 'KIRO FREE',
-    usage_window: windowMonth,
-    usage_windows: [windowMonth],
-    credits_used: 10,
-    credits_limit: 50,
-    free_trial: null,
-    add_on_credits: [],
-    fetched_at: now,
-  }
-  mockKiroUsage = { at: Date.now(), data: payload }
   return structuredClone(payload)
 }
 

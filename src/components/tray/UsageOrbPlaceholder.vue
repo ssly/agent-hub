@@ -88,8 +88,8 @@ withDefaults(defineProps<{
   place-items: center;
   margin-bottom: 1px;
   border-radius: 50%;
-  color: color-mix(in srgb, var(--tray-danger, #d46666) 82%, var(--tray-ink-2));
-  background: color-mix(in srgb, var(--tray-danger, #d46666) 11%, transparent);
+  color: color-mix(in srgb, var(--tray-danger, #A6443A) 82%, var(--tray-ink-2));
+  background: color-mix(in srgb, var(--tray-danger, #A6443A) 11%, transparent);
 }
 
 /* Match UsageOrb graph size exactly. Child combinator: the center overlay's
@@ -168,7 +168,7 @@ withDefaults(defineProps<{
 .is-error .usage-orb-ph__message {
   max-width: 100%;
   color: var(--tray-ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   overflow-wrap: anywhere;
   display: -webkit-box;

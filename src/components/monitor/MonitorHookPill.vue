@@ -243,7 +243,7 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -293,7 +293,7 @@ onUnmounted(() => {
   border-radius: var(--radius-md);
   border: 1px solid var(--frost-border);
   background: var(--surface);
-  box-shadow: var(--shadow-mid);
+  box-shadow: var(--shadow-soft);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -309,7 +309,7 @@ onUnmounted(() => {
   color: var(--ink);
 }
 .monitor-hook-popover__path {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--ink-4);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -321,7 +321,7 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--signal-yellow) 9%, transparent);
   color: var(--warning);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 .monitor-hook-popover__actions {

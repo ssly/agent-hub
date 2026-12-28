@@ -18,7 +18,6 @@ const { showToast } = useToast()
 const AGENT_DISPLAY_NAMES: Record<string, string> = {
   codex: 'Codex',
   'claude-code': 'Claude Code',
-  kiro: 'Kiro',
   deepseek: 'DeepSeek Harness',
 }
 const agentName = computed(
@@ -27,7 +26,6 @@ const agentName = computed(
 
 const isCodex = computed(() => store.selectedAgent === 'codex')
 const isClaudeCode = computed(() => store.selectedAgent === 'claude-code')
-const isKiro = computed(() => store.selectedAgent === 'kiro')
 const isDeepSeek = computed(() => store.selectedAgent === 'deepseek')
 
 // Absolute timestamp formatted as "YYYY-MM-DD HH:mm:ss" in the user's local
@@ -52,31 +50,6 @@ function fmtReset(secs?: number, resetAt?: number): string {
     : t('switch.usage_reset_hm', { h, m })
   const abs = resetAt ? t('switch.usage_reset_at', { date: fmtAbsDate(resetAt) }) : ''
   return abs ? `${rel} ${abs}` : rel
-}
-
-function fmtCreditExpiry(iso?: string | null): string {
-  if (!iso) return ''
-  const target = new Date(iso).getTime()
-  if (Number.isNaN(target)) return ''
-  const secs = Math.floor((target - Date.now()) / 1000)
-  if (secs <= 0) return t('switch.usage_credit_expired')
-  const d = Math.floor(secs / 86400)
-  const h = Math.floor((secs % 86400) / 3600)
-  const rel = d > 0
-    ? t('switch.usage_credit_expires_dh', { d, h })
-    : t('switch.usage_credit_expires_hm', { h, m: Math.floor((secs % 3600) / 60) })
-  const abs = t('switch.usage_credit_expires_at', { date: fmtAbsDate(iso) })
-  return `${rel} ${abs}`
-}
-
-const CREDIT_TITLE_MAP: Record<string, string> = {
-  'full reset (weekly + 5 hr)': 'switch.usage_credit_title_full',
-  'full reset': 'switch.usage_credit_title_full_plain',
-}
-function fmtCreditTitle(title?: string | null): string {
-  if (!title) return t('switch.usage_credit_default_title')
-  const key = CREDIT_TITLE_MAP[title.toLowerCase()]
-  return key ? t(key) : title
 }
 
 function windowLabel(seconds?: number): string {
@@ -146,40 +119,6 @@ const codexWindows = computed<UsageWindowRow[]>(() => {
   }))
 })
 
-
-// --- Claude ---
-const claudeAccountName = computed(
-  () => store.claudeUsage?.account_name || t('switch.claude_default_account'),
-)
-const claudeWindows = computed<UsageWindowRow[]>(() => {
-  const rows: UsageWindowRow[] = []
-  const w5 = store.claudeUsage?.window_5h
-  const wWeek = store.claudeUsage?.window_weekly
-  if (w5) {
-    rows.push({
-      key: '5h',
-      label: windowLabel(w5.window_seconds),
-      remainingPercent: w5.remaining_percent,
-      detail: t('switch.usage_used_reset', {
-        used: w5.used_percent,
-        reset: fmtReset(w5.reset_after_seconds, w5.reset_at),
-      }),
-    })
-  }
-  if (wWeek) {
-    rows.push({
-      key: 'weekly',
-      label: windowLabel(wWeek.window_seconds),
-      remainingPercent: wWeek.remaining_percent,
-      detail: t('switch.usage_used_reset', {
-        used: wWeek.used_percent,
-        reset: fmtReset(wWeek.reset_after_seconds, wWeek.reset_at),
-      }),
-    })
-  }
-  return rows
-})
-
 async function handleRefreshCodex() {
   if (store.codexUsageLoading) return
   await store.refreshCodexUsage(true)
@@ -187,49 +126,6 @@ async function handleRefreshCodex() {
   else showToast(t('switch.usage_refresh_toast'), 'success')
 }
 
-
-async function handleRefreshClaude() {
-  if (store.claudeUsageLoading) return
-  await store.refreshClaudeUsage(true)
-  if (store.claudeUsageError) showToast(t('switch.usage_failed'), 'error')
-  else if (store.claudeUsageAvailable === false) showToast(t('switch.claude_usage_login_required'), 'info')
-  else showToast(t('switch.usage_refresh_toast'), 'success')
-}
-
-// --- Kiro (plan limits and credit usage via official control plane API) ---
-const kiroAccountName = computed(
-  () => store.kiroUsage?.account_name || t('switch.kiro_default_account'),
-)
-const kiroPlanBadge = computed(() => {
-  return store.kiroUsage?.plan_type || 'KIRO FREE'
-})
-const kiroWindows = computed<UsageWindowRow[]>(() => {
-  if (!store.kiroUsage) return []
-  const u = store.kiroUsage
-  const w = u.usage_window
-  return [
-    {
-      key: 'credits',
-      label: t('switch.kiro_credits'),
-      remainingPercent: w.remaining_percent,
-      detail: t('switch.kiro_credits_detail', {
-        used: u.credits_used,
-        limit: u.credits_limit,
-        reset: fmtReset(w.reset_after_seconds, w.reset_at),
-      }),
-    },
-  ]
-})
-
-async function handleRefreshKiro() {
-  if (store.kiroUsageLoading) return
-  if (!listened.value && store.selectedAgent) {
-    await store.setAgentListening(store.selectedAgent, true)
-  }
-  await store.refreshKiroUsage(true)
-  if (store.kiroUsageError) showToast(store.kiroUsageError, 'error')
-  else showToast(t('switch.usage_refresh_toast'), 'success')
-}
 
 // --- DeepSeek Harness (key auto-read from the harness, balance via official endpoint) ---
 
@@ -300,8 +196,6 @@ function startAutoTimer() {
     const agent = store.selectedAgent
     if (!agent || !store.isAgentListened(agent)) return
     if (agent === 'codex') void store.refreshCodexUsage(true)
-    else if (agent === 'claude-code') void store.refreshClaudeUsage(true)
-    else if (agent === 'kiro') void store.refreshKiroUsage(true)
     else if (agent === 'deepseek') void store.refreshDeepseekUsage(true)
   }, store.refreshMinutes * 60_000)
 }
@@ -425,7 +319,6 @@ async function handleConfirmClear() {
 
       <template v-else>
         <div class="max-w-2xl mx-auto space-y-6">
-          <!-- Codex / Claude share one account+usage shell. -->
           <AccountUsagePanel
             v-if="isCodex"
             :account-name="codexAccountName"
@@ -444,114 +337,6 @@ async function handleConfirmClear() {
             @refresh="handleRefreshCodex"
           >
             <template #headerActions><ListeningToggle /></template>
-            <template v-if="store.codexResetCredits?.credits.length || store.codexUsage?.reset_credits?.available_count" #extra>
-              <div class="text-xs pt-1 flex items-center gap-2" style="color: var(--ink-3)">
-                <span>{{ t('switch.usage_reset_credits') }}</span>
-                <span class="inline-flex items-center px-2 py-0.5 rounded-full" style="background: var(--accent-soft); color: var(--accent)">
-                  {{ t('switch.usage_reset_credits_count', { n: store.codexResetCredits?.available_count ?? store.codexUsage?.reset_credits?.available_count ?? 0 }) }}
-                </span>
-              </div>
-              <div
-                v-for="(credit, idx) in store.codexResetCredits?.credits ?? []"
-                :key="idx"
-                class="p-3 rounded"
-                style="background: var(--sunken)"
-              >
-                <div class="flex justify-between items-center gap-2">
-                  <span class="font-medium truncate" style="color: var(--ink)">
-                    {{ fmtCreditTitle(credit.title) }}
-                  </span>
-                  <span
-                    class="text-xs px-2 py-0.5 rounded-full flex-shrink-0"
-                    :style="credit.status === 'available'
-                      ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { background: 'var(--sunken)', color: 'var(--ink-3)' }"
-                  >
-                    {{ credit.status === 'available' ? t('switch.usage_credit_available') : t('switch.usage_credit_used') }}
-                  </span>
-                </div>
-                <div class="text-xs mt-1" style="color: var(--ink-3)">
-                  <template v-if="credit.status === 'available'">
-                    {{ fmtCreditExpiry(credit.expires_at) || t('switch.usage_credit_no_expiry') }}
-                  </template>
-                  <template v-else>
-                    {{ t('switch.usage_credit_redeemed') }}
-                  </template>
-                </div>
-              </div>
-              <div
-                v-if="!store.codexResetCredits?.credits.length && store.codexUsage?.reset_credits"
-                class="p-3 rounded"
-                style="background: var(--sunken)"
-              >
-                <div class="flex justify-between items-center">
-                  <span class="font-medium" style="color: var(--ink)">{{ t('switch.usage_reset_credits') }}</span>
-                  <span class="font-semibold" style="color: var(--accent)">
-                    {{ t('switch.usage_reset_credits_count', { n: store.codexUsage.reset_credits.available_count }) }}
-                  </span>
-                </div>
-              </div>
-            </template>
-          </AccountUsagePanel>
-
-
-          <AccountUsagePanel
-            v-else-if="isClaudeCode"
-            :account-name="claudeAccountName"
-            :account-hint="t('switch.claude_default_account')"
-            :account-status-label="t('switch.oauth_badge')"
-            :usage-title="t('switch.claude_usage_title', { name: claudeAccountName })"
-            :loading="store.claudeUsageLoading && !store.claudeUsage"
-            :refreshing="store.claudeUsageLoading"
-            :loading-text="t('switch.claude_usage_loading')"
-            :error="store.claudeUsageError"
-            :soft-notice="store.claudeUsageAvailable === false ? t('switch.claude_usage_login_required') : null"
-            :tip="t('switch.claude_usage_oauth_hint')"
-            :badges="store.claudeUsage?.plan_type ? [store.claudeUsage.plan_type] : []"
-            :windows="claudeWindows"
-            :last-query-text="store.claudeUsageLastQuery ? fmtQueryTime(store.claudeUsageLastQuery) : null"
-            :paused="!listened"
-            @refresh="handleRefreshClaude"
-          >
-            <template #headerActions><ListeningToggle /></template>
-          </AccountUsagePanel>
-
-          <AccountUsagePanel
-            v-else-if="isKiro"
-            :account-name="kiroAccountName"
-            :account-hint="t('switch.kiro_account_hint')"
-            :account-status-label="t('switch.kiro_read_only')"
-            :usage-title="t('switch.kiro_usage_title', { name: kiroAccountName })"
-            :loading="store.kiroUsageLoading && !store.kiroUsage"
-            :refreshing="store.kiroUsageLoading"
-            :loading-text="t('switch.kiro_usage_loading')"
-            :error="store.kiroUsageError"
-            :badges="store.kiroUsage ? [kiroPlanBadge] : []"
-            :windows="kiroWindows"
-            :last-query-text="store.kiroUsageLastQuery ? fmtQueryTime(store.kiroUsageLastQuery) : null"
-            :paused="!listened"
-            @refresh="handleRefreshKiro"
-          >
-            <template #headerActions><ListeningToggle /></template>
-            <template v-if="store.kiroUsage?.free_trial || store.kiroUsage?.add_on_credits?.length" #extra>
-              <div
-                v-if="store.kiroUsage?.free_trial"
-                class="p-3 rounded"
-                style="background: var(--sunken)"
-              >
-                <div class="flex justify-between items-center gap-2">
-                  <span class="font-medium" style="color: var(--ink)">
-                    {{ t('switch.kiro_free_trial') }}
-                  </span>
-                  <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--accent-soft); color: var(--accent)">
-                    {{ store.kiroUsage.free_trial.status }}
-                  </span>
-                </div>
-                <div class="text-xs mt-1" style="color: var(--ink-3)">
-                  {{ t('switch.kiro_free_trial_usage', { used: store.kiroUsage.free_trial.current_usage, limit: store.kiroUsage.free_trial.usage_limit }) }}
-                </div>
-              </div>
-            </template>
           </AccountUsagePanel>
 
           <!-- DeepSeek Harness: same AccountUsagePanel as the other read-only
@@ -805,26 +590,51 @@ async function handleConfirmClear() {
 <style scoped>
 .switch-card {
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  overflow-wrap: anywhere;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
 }
 .switch-card:hover {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
 }
-.switch-card--active {
+.switch-card--active,
+:deep(.switch-card--readonly) {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.switch-card--readonly {
-  cursor: default;
-}
-.switch-active-badge {
-  font-size: 11px;
-  line-height: 1;
-  padding: 3px 8px;
-  border-radius: 2px;
+/* The same state is also rendered inside AccountUsagePanel. */
+:deep(.switch-active-badge) {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
   background: var(--accent-soft);
   color: var(--accent);
   flex-shrink: 0;
+}
+.account-usage {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.account-usage :deep(.ah-card) {
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.account-usage :deep(.ah-card:last-child) { margin-bottom: 0; }
+.account-usage :deep(.ah-card > .mb-3) {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.account-usage :deep(.ah-card > .mb-3 .truncate) {
+  white-space: normal;
+  line-height: 1.5;
+}
+.account-usage :deep(.rounded) {
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+}
+.account-usage :deep(.rounded .font-semibold) {
+  font-size: 16px;
 }
 .switch-confirm {
   margin-top: 10px;

@@ -92,7 +92,7 @@ watch(
 .messages-modal__stats {
   margin-right: auto;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }

@@ -5,7 +5,7 @@ pub use discovery::{
     discover_platforms, ensure_all_skills_loaded, invalidate_platform_skills, load_platform_skills,
 };
 pub use registry::{
-    get_supported_agents, platform_exists, platform_presence_candidates, workspace_skill_dir,
+    get_supported_agents, platform_exists, workspace_skill_dir,
     PlatformDef, SupportedAgentInfo,
 };
 

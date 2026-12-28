@@ -55,85 +55,10 @@ const flakes = [
   contain: strict;
 }
 
+/* Keep the workspace still and use the same wash for explicit and system themes. */
 .ah-frost-mist {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 260px;
-  background:
-    radial-gradient(ellipse 68% 72% at 14% -8%, rgba(147, 197, 253, 0.26) 0%, transparent 70%),
-    radial-gradient(ellipse 58% 68% at 88% -12%, rgba(125, 211, 252, 0.24) 0%, transparent 72%),
-    linear-gradient(180deg, rgba(224, 242, 254, 0.34) 0%, transparent 100%);
+  height: 220px;
+  background: linear-gradient(180deg, var(--accent-soft), transparent);
 }
-
-:global([data-theme="night"]) .ah-frost-mist {
-  background:
-    radial-gradient(ellipse 68% 72% at 14% -8%, rgba(56, 189, 248, 0.14) 0%, transparent 70%),
-    radial-gradient(ellipse 58% 68% at 88% -12%, rgba(96, 165, 250, 0.15) 0%, transparent 72%),
-    linear-gradient(180deg, rgba(14, 30, 58, 0.42) 0%, transparent 100%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :global(:root:not([data-theme])) .ah-frost-mist {
-    background:
-      radial-gradient(ellipse 68% 72% at 14% -8%, rgba(56, 189, 248, 0.14) 0%, transparent 70%),
-      radial-gradient(ellipse 58% 68% at 88% -12%, rgba(96, 165, 250, 0.15) 0%, transparent 72%),
-      linear-gradient(180deg, rgba(14, 30, 58, 0.42) 0%, transparent 100%);
-  }
-}
-
-.ah-frost-flakes {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 250px;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.65) 58%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.65) 58%, transparent 100%);
-}
-
-.ah-frost-flake {
-  position: absolute;
-  top: -10px;
-  border-radius: 999px;
-  background: radial-gradient(circle, #60A5FA 0%, #93C5FD 65%, rgba(147, 197, 253, 0) 100%);
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.35);
-  opacity: 0;
-  will-change: transform, opacity;
-  animation: frost-drift var(--flake-dur, 18s) linear var(--flake-delay, 0s) infinite;
-}
-
-:global([data-theme="night"]) .ah-frost-flake {
-  background: radial-gradient(circle, #BAE6FD 0%, #60A5FA 70%, rgba(96, 165, 250, 0) 100%);
-  box-shadow: 0 0 6px rgba(125, 211, 252, 0.45);
-}
-
-@keyframes frost-drift {
-  0% {
-    transform: translate3d(0, 0, 0) scale(0.85);
-    opacity: 0;
-  }
-  12% {
-    opacity: var(--flake-opacity, 0.38);
-  }
-  50% {
-    transform: translate3d(var(--flake-sway, 10px), 125px, 0) scale(1);
-    opacity: var(--flake-opacity, 0.38);
-  }
-  88% {
-    opacity: calc(var(--flake-opacity, 0.38) * 0.45);
-  }
-  100% {
-    transform: translate3d(calc(var(--flake-sway, 10px) * -0.5), 255px, 0) scale(0.8);
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ah-frost-flake {
-    animation: none;
-    display: none;
-  }
-}
+.ah-frost-flakes { display: none; }
 </style>

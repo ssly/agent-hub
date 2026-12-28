@@ -327,6 +327,9 @@ onUnmounted(() => {
   min-height: 0;
   --live-list-pad: 24px;
 }
+@media (max-width: 959px) {
+  .live-page { --live-list-pad: 16px; }
+}
 .ah-filter-bar--list {
   padding-left: var(--live-list-pad);
   padding-right: var(--live-list-pad);
@@ -452,7 +455,7 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft);
 }
@@ -474,15 +477,13 @@ onUnmounted(() => {
 :deep(.session-card--located) {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
-  box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25)) !important;
+  box-shadow: 0 0 16px var(--accent-mid, rgba(29, 68, 54, 0.22)) !important;
   animation: session-locate-pulse 2.5s ease-out forwards;
 }
 @keyframes session-locate-pulse {
-  0% { transform: scale(1.015); }
-  20% { transform: scale(1); }
   70% {
     outline-color: var(--accent);
-    box-shadow: 0 0 16px var(--accent-mid, rgba(58, 107, 140, 0.25));
+    box-shadow: 0 0 16px var(--accent-mid, rgba(29, 68, 54, 0.22));
   }
   100% {
     outline-color: transparent;

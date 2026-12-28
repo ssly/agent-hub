@@ -971,11 +971,11 @@ onUnmounted(() => {
 
 @keyframes ah-msg-target-pulse {
   0% {
-    box-shadow: 0 0 0 3px var(--accent), 0 0 16px rgba(59, 130, 246, 0.5);
+    box-shadow: 0 0 0 3px var(--accent), 0 0 16px color-mix(in srgb, var(--accent) 42%, transparent);
     border-color: var(--accent);
   }
   50% {
-    box-shadow: 0 0 0 2.5px var(--accent), 0 0 12px rgba(59, 130, 246, 0.3);
+    box-shadow: 0 0 0 2.5px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 24%, transparent);
     border-color: var(--accent);
   }
   100% {

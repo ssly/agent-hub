@@ -276,7 +276,7 @@ function handleDelete() {
 <style scoped>
 .session-card {
   position: relative;
-  padding: 9px 12px;
+  padding: 10px 12px;
   overflow: hidden;
 }
 .session-card--selectable {
@@ -309,13 +309,15 @@ function handleDelete() {
   border-color: var(--accent);
 }
 .session-card__head {
+  min-height: 24px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 .session-card__badges {
+  min-height: 24px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -327,7 +329,7 @@ function handleDelete() {
   align-items: center;
   padding: 0;
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   gap: 5px;
@@ -341,56 +343,47 @@ function handleDelete() {
   font-weight: 600;
   white-space: nowrap;
 }
+/* Keep the action under the pointer while the confirmation widens.
+   The date and warning wrap below it before they can move the button. */
 .session-card__right {
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
-  /* Gap only appears once actions expand on hover — keeps time flush-right. */
-  gap: 0;
-  flex: none;
-  transition: gap var(--dur-fast) var(--ease-soft);
-}
-.session-card:hover .session-card__right:has(.session-card__actions),
-.session-card__right:has(.session-card__actions:focus-within),
-.session-card__right:has(.session-card__actions--armed) {
-  gap: 8px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
 }
 .session-card__delete-note {
-  font-size: 11px;
-  line-height: 1;
+  order: 1;
+  flex-basis: 100%;
+  text-align: right;
+  font-size: 12px;
   color: var(--danger);
-  opacity: 0.75;
-  white-space: nowrap;
+  line-height: 1.4;
 }
 .session-card__time {
   flex: none;
+  line-height: 24px;
   color: var(--ink-4);
-  font: 11px/1 var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* Inline corner actions: collapsed until hover / focus / delete-armed, so the
-   time stays flush-right when idle (no empty reserved slot). On reveal the
-   time slides left as the action cluster expands. */
 .session-card__actions {
+  order: -1;
   display: flex;
   align-items: center;
-  gap: 0;
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  pointer-events: none;
-  transition:
-    max-width var(--dur-fast) var(--ease-soft),
-    opacity var(--dur-fast) var(--ease-soft),
-    gap var(--dur-fast) var(--ease-soft);
-}
-.session-card:hover .session-card__actions,
-.session-card__actions:focus-within,
-.session-card__actions--armed {
-  max-width: 12rem;
   gap: 4px;
-  opacity: 1;
-  overflow: hidden;
-  pointer-events: auto;
+}
+/* Reserve the action space on hover-capable devices so card heights
+   and pointer targets do not jump on mouse entry or keyboard focus. */
+@media (hover: hover) {
+  .session-card:not(:hover, :focus-within) .session-card__actions:not(.session-card__actions--armed) {
+    order: 1;
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .session-card__title {
   margin: 0;
@@ -404,10 +397,10 @@ function handleDelete() {
   display: inline-flex;
   align-items: center;
   gap: 4.5px;
-  height: 18px;
-  padding: 0 6.5px;
+  min-height: 22px;
+  padding: 0 8px;
   border-radius: var(--radius-pill);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -427,29 +420,22 @@ function handleDelete() {
   line-height: 1;
 }
 .session-status--running {
-  background: color-mix(in srgb, var(--signal-green) 10%, transparent);
-  border-color: color-mix(in srgb, var(--signal-green) 22%, transparent);
-  color: var(--signal-green);
-}
-.session-status--running .session-status__dot {
-  box-shadow: 0 0 4px color-mix(in srgb, var(--signal-green) 60%, transparent);
+  background: var(--success-soft);
+  color: var(--success);
 }
 .session-status--waiting {
-  background: color-mix(in srgb, var(--signal-yellow) 12%, transparent);
-  border-color: color-mix(in srgb, var(--signal-yellow) 26%, transparent);
-  color: var(--signal-yellow);
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 .session-status--waiting .session-status__dot {
-  box-shadow: 0 0 4px color-mix(in srgb, var(--signal-yellow) 60%, transparent);
+  border-radius: 1px;
+  transform: rotate(45deg);
 }
 .session-status--unread {
-  background: color-mix(in srgb, var(--signal-red) 10%, transparent);
-  border-color: color-mix(in srgb, var(--signal-red) 25%, transparent);
-  color: var(--signal-red);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
-.session-status--unread .session-status__dot {
-  box-shadow: 0 0 4px color-mix(in srgb, var(--signal-red) 60%, transparent);
-}
+.session-status--unread .session-status__dot { border-radius: 1px; }
 .session-status--ended {
   background: color-mix(in srgb, var(--ink) 4%, transparent);
   border-color: var(--hairline);
@@ -459,13 +445,7 @@ function handleDelete() {
   cursor: pointer;
 }
 .session-status--clickable:hover {
-  background: color-mix(in srgb, var(--signal-red) 18%, transparent);
-  border-color: color-mix(in srgb, var(--signal-red) 45%, transparent);
-  transform: translateY(-0.5px);
-}
-.session-status--clickable:hover .session-status__dot {
-  transform: scale(1.2);
-  box-shadow: 0 0 6px var(--signal-red);
+  border-color: currentColor;
 }
 .session-card__icon-btn {
   display: inline-flex;
@@ -492,7 +472,7 @@ function handleDelete() {
 }
 .session-card__mark-read:hover {
   color: var(--signal-green);
-  background: var(--surface-2);
+  background: var(--success-soft);
   border-color: var(--signal-green);
 }
 /* Delete: quiet icon by default, turns into a red confirm chip on first click. */
@@ -513,8 +493,19 @@ function handleDelete() {
   cursor: pointer;
 }
 .session-card--unread {
-  border-color: color-mix(in srgb, var(--signal-red) 35%, var(--hairline));
+  border-color: var(--accent-mid);
 }
+.session-card--unread .session-card__time::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--signal-red);
+  vertical-align: 1px;
+}
+.session-card--unread .session-card__title { font-weight: 600; }
 /* Reading-pane cursor: a quiet left rail instead of the checkbox background, so
    it never reads as "checked for a batch action". */
 .session-card--active {
