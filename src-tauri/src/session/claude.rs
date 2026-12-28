@@ -303,7 +303,7 @@ fn extract_session_summary(
     })
 }
 
-fn read_claude_messages_from_file(
+pub(crate) fn read_claude_messages_from_file(
     path: &Path,
     offset: usize,
     limit: usize,
@@ -323,7 +323,9 @@ fn visit_claude(
 
     loop {
         buf.clear();
-        let read = reader.read_until(b'\n', &mut buf).unwrap_or(0);
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|err| err.to_string())?;
         if read == 0 {
             break;
         }
@@ -497,6 +499,96 @@ pub fn last_claude_messages(
     Ok((last_user, last_assistant))
 }
 
+pub(crate) fn monitor_stats(path: &Path) -> Result<super::SessionMessageStats, String> {
+    let mut stats = super::SessionMessageStats::default();
+    let mut in_assistant = false;
+    visit_claude(path, |message| {
+        super::fold_role_counts([message.role.as_str()], &mut stats, &mut in_assistant);
+        Ok(false)
+    })?;
+    stats.total = stats.user + stats.assistant;
+    Ok(stats)
+}
+
+fn is_projects_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("projects"))
+}
+
+fn matches_transcript(path: &Path, id: &str) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
+        && path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem == id || (cfg!(windows) && stem.eq_ignore_ascii_case(id)))
+}
+
+/// Hook capture can precede the first write. Validate the shape now and check
+/// existence only when the user opens a card. Do not accept paths from the UI.
+pub(crate) fn hook_transcript_path(raw: &str, id: &str) -> Option<String> {
+    let path = crate::paths::expand_env_path(raw)?;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || !is_projects_dir(path.parent()?.parent()?)
+        || !matches_transcript(&path, id)
+    {
+        return None;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Only monitor reads use these hints. Never use an observed directory for
+/// deletion, exports, or browsing unrelated sessions.
+pub(crate) fn monitor_file(id: &str, hints: &[(String, String)]) -> Result<PathBuf, String> {
+    let roots = claude_projects_dirs().unwrap_or_default();
+    let ignored = claude_ignored_project_prefixes().unwrap_or_default();
+    resolve_monitor_file(id, hints, roots, &ignored)
+        .ok_or_else(|| format!("Claude session not found: {id}"))
+}
+
+fn resolve_monitor_file(
+    id: &str,
+    hints: &[(String, String)],
+    mut roots: Vec<PathBuf>,
+    ignored: &[String],
+) -> Option<PathBuf> {
+    for (owner, raw) in hints {
+        let Some(path) = hook_transcript_path(raw, owner).map(PathBuf::from) else {
+            continue;
+        };
+        if owner == id && path.is_file() && !path.is_symlink() {
+            return Some(path);
+        }
+        // A newer event can reveal the CLI's config root for a pre-upgrade card.
+        if let Some(root) = path.ancestors().nth(2) {
+            crate::paths::push_unique_path(&mut roots, root.to_owned());
+        }
+    }
+    roots.iter().find_map(|root| {
+        find_session_file_in_projects_dir(root, ignored, id).filter(|path| !path.is_symlink())
+    })
+}
+
+pub(crate) fn locate_in_folder(folder: &Path, id: &str) -> Option<PathBuf> {
+    let ignored = claude_ignored_project_prefixes().unwrap_or_default();
+    let path = if folder.parent().is_some_and(is_projects_dir) {
+        find_in_project(folder, id)
+    } else {
+        let root = if is_projects_dir(folder) {
+            folder.to_owned()
+        } else {
+            folder.join("projects")
+        };
+        find_session_file_in_projects_dir(&root, &ignored, id)
+    }?;
+    (!path.is_symlink()).then_some(path)
+}
+
 fn find_session_file(session_id: &str) -> Option<PathBuf> {
     let ignored_project_prefixes = claude_ignored_project_prefixes().unwrap_or_default();
     for projects_dir in claude_projects_dirs().ok()? {
@@ -514,19 +606,36 @@ fn find_session_file_in_projects_dir(
     ignored_project_prefixes: &[String],
     session_id: &str,
 ) -> Option<PathBuf> {
-    let mut found = None;
-    let _ =
-        for_each_claude_session_file_in_dir(projects_dir, ignored_project_prefixes, |path, _| {
-            if found.is_none()
-                && path.file_stem().and_then(|stem| stem.to_str()) == Some(session_id)
-            {
-                found = Some(path.to_path_buf());
-            }
-        });
-    found
+    fs::read_dir(projects_dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            !is_ignored_project_dir(
+                &entry.file_name().to_string_lossy(),
+                ignored_project_prefixes,
+            )
+        })
+        .find_map(|entry| find_in_project(&entry.path(), session_id))
 }
 
-fn claude_projects_dirs() -> Result<Vec<PathBuf>, String> {
+fn find_in_project(project: &Path, session_id: &str) -> Option<PathBuf> {
+    // Compare directory entries rather than joining a caller-supplied id.
+    // Stop on the first match without stat'ing every other transcript.
+    fs::read_dir(project)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| matches_transcript(path, session_id) && path.is_file())
+}
+
+pub(super) fn config_detected() -> bool {
+    crate::paths::claude_config_dirs().iter().any(|dir| dir.is_dir())
+        || crate::paths::home_dir_candidates()
+            .iter()
+            .any(|home| home.join(".claude.json").is_file())
+}
+
+pub(super) fn claude_projects_dirs() -> Result<Vec<PathBuf>, String> {
     let mut dirs = Vec::new();
     for cfg in crate::paths::claude_config_dirs() {
         crate::paths::push_unique_path(&mut dirs, cfg.join("projects"));
@@ -831,6 +940,83 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn live_claude_resolves_custom_and_legacy_histories_by_exact_id() {
+        let tmp = tempdir().unwrap();
+        let config = tmp.path().join("Claude 工作区");
+        let root = config.join("projects");
+        let project = root.join("D--old-project");
+        let other = root.join("C--other");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let original = project.join("old-1.JSONL");
+        let data = concat!(
+            "{\"type\":\"user\",\"message\":{\"content\":\"早先的问题\"}}\r\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":\"第一条回复\"}}\r\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":\"接着说\"}}\r\n",
+            "{\"type\":\"user\",\"message\":{\"content\":\"第二个问题\"}}\r\n"
+        );
+        fs::write(&original, data).unwrap();
+        let next = other.join("new-2.jsonl");
+        let hinted = hook_transcript_path(next.to_str().unwrap(), "new-2").unwrap();
+        // No config root in the desktop's environment and no hint on the old row.
+        assert!(resolve_monitor_file("old-1", &[], vec![], &[]).is_none());
+        let hints = vec![("new-2".to_string(), hinted)];
+        let path = resolve_monitor_file("old-1", &hints, vec![], &[]).unwrap();
+        assert_eq!(path, original);
+        assert_eq!(
+            read_claude_messages_from_file(&path, 0, 1).unwrap()[0].content,
+            "早先的问题"
+        );
+        assert_eq!(
+            read_claude_messages_from_file(&path, 3, 2).unwrap()[0].content,
+            "第二个问题"
+        );
+        let stats = monitor_stats(&path).unwrap();
+        assert_eq!((stats.user, stats.assistant, stats.total), (2, 1, 3));
+        for dir in [&config, &root, &project] {
+            assert_eq!(locate_in_folder(dir, "old-1").as_ref(), Some(&original));
+        }
+        assert!(locate_in_folder(&other, "old-1").is_none());
+        assert!(locate_in_folder(&project, "../old-1").is_none());
+        assert!(resolve_monitor_file("missing", &hints, vec![], &[]).is_none());
+        // A transcript explicitly linked to the card wins over a duplicate name.
+        let duplicate = other.join("old-1.jsonl");
+        fs::write(&duplicate, "{}").unwrap();
+        let exact = vec![("old-1".into(), original.to_string_lossy().into_owned())];
+        assert_eq!(
+            resolve_monitor_file("old-1", &exact, vec![root.clone()], &[]),
+            Some(original.clone())
+        );
+        fs::remove_file(&original).unwrap();
+        assert_eq!(
+            resolve_monitor_file("old-1", &exact, vec![root], &[]),
+            Some(duplicate)
+        );
+    }
+
+    #[test]
+    fn invalid_monitor_hints_cannot_redirect_a_read() {
+        let tmp = tempdir().unwrap();
+        for relative in [
+            "s.jsonl",
+            "projects/repo/s.txt",
+            "projects/repo/other.jsonl",
+            "projects/repo/subagents/s.jsonl",
+            "../projects/repo/s.jsonl",
+        ] {
+            assert!(
+                hook_transcript_path(tmp.path().join(relative).to_str().unwrap(), "s").is_none()
+            );
+        }
+        assert!(hook_transcript_path("projects/repo/s.jsonl", "s").is_none());
+        #[cfg(windows)]
+        assert_eq!(
+            hook_transcript_path("/d/测试/.claude/projects/D--tmp/ABC.JSONL", "abc").as_deref(),
+            Some(r"D:\测试\.claude\projects\D--tmp\ABC.JSONL")
+        );
+    }
+
+    #[test]
     fn encode_claude_project_dir_name_replaces_non_alphanumeric() {
         let encoded = encode_claude_project_dir_name("/Users/alice/.claude-mem/observer-sessions");
         assert_eq!(encoded, "-Users-alice--claude-mem-observer-sessions");
@@ -1114,16 +1300,13 @@ mod tests {
 
         let scan_root = dir.path().join("projects");
         fs::create_dir_all(&scan_root).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&real_proj, scan_root.join("linked-proj")).unwrap();
-        #[cfg(not(unix))]
-        let _ = fs::create_dir_all(scan_root.join("linked-proj"));
+        crate::paths::create_dir_link(&real_proj, &scan_root.join("linked-proj")).unwrap();
 
         let mut found = Vec::new();
         for_each_claude_session_file_in_dir(&scan_root, &[], |p, _| found.push(p.to_path_buf()))
             .unwrap();
-        #[cfg(unix)]
         assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file_name().unwrap(), "win-sess.JSONL");
 
         let summary = extract_session_summary(&file, "fallback", Some(1000)).unwrap();
         assert_eq!(summary.title, "Windows Summary Title");

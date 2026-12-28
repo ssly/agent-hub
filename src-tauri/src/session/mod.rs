@@ -1,5 +1,5 @@
 pub(crate) mod antigravity;
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod cursor;
 pub(crate) mod dsh;
@@ -69,6 +69,23 @@ fn path_filter_value(path_filter: Option<&str>) -> Option<&str> {
         .filter(|value| !value.is_empty() && *value != PATH_FILTER_ALL)
 }
 
+fn sidebar_count(spec: &SessionPlatformSpec, enabled: Option<&[String]>) -> Option<usize> {
+    if !platform_enabled(spec.id, enabled) {
+        return None;
+    }
+    let total = (spec.count_sessions)().unwrap_or_else(|err| {
+        eprintln!("Failed to count sessions for {}: {}", spec.id, err);
+        0
+    });
+    // A configured Claude installation may have no readable transcripts yet.
+    // Keep the hook controls accessible without inventing a session.
+    if total > 0 || (spec.id == "claude-code" && (enabled.is_some() || claude::config_detected())) {
+        Some(total)
+    } else {
+        None
+    }
+}
+
 pub fn list_session_platforms(
     path_filter: Option<&str>,
     enabled: Option<&[String]>,
@@ -77,21 +94,7 @@ pub fn list_session_platforms(
 
     let active_specs: Vec<(&SessionPlatformSpec, usize)> = SESSION_PLATFORM_SPECS
         .iter()
-        .filter(|spec| platform_enabled(spec.id, enabled))
-        .filter_map(|spec| {
-            let total = match (spec.count_sessions)() {
-                Ok(count) => count,
-                Err(err) => {
-                    eprintln!("Failed to count sessions for {}: {}", spec.id, err);
-                    0
-                }
-            };
-            if total == 0 {
-                None
-            } else {
-                Some((spec, total))
-            }
-        })
+        .filter_map(|spec| sidebar_count(spec, enabled).map(|count| (spec, count)))
         .collect();
 
     let platforms = match filter {
@@ -107,13 +110,17 @@ pub fn list_session_platforms(
             std::thread::scope(|s| {
                 let handles: Vec<_> = active_specs
                     .into_iter()
-                    .map(|(spec, _total)| {
+                    .map(|(spec, total)| {
                         s.spawn(move || {
-                            let count = match list_sessions_all(spec.id) {
-                                Ok(all) => filter_sessions_by_path(all, path).len(),
-                                Err(err) => {
-                                    eprintln!("Failed to list sessions for {}: {}", spec.id, err);
-                                    0
+                            let count = if total == 0 {
+                                0
+                            } else {
+                                match list_sessions_all(spec.id) {
+                                    Ok(all) => filter_sessions_by_path(all, path).len(),
+                                    Err(err) => {
+                                        eprintln!("Failed to list sessions for {}: {}", spec.id, err);
+                                        0
+                                    }
                                 }
                             };
                             SessionPlatform {
@@ -140,6 +147,17 @@ pub fn list_sessions(
 ) -> Result<SessionListPage, String> {
     let page_limit = limit.clamp(1, MAX_SESSION_PAGE_SIZE);
     let all_sessions = list_sessions_all(platform_id)?;
+    let searched_dirs = if platform_id == "claude-code"
+        && all_sessions.is_empty()
+        && path_filter_value(Some(path_filter)).is_none()
+    {
+        claude::claude_projects_dirs()?
+            .into_iter()
+            .map(|dir| dir.display().to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let paths = build_path_options(&all_sessions);
     let filtered_sessions = filter_sessions_by_path(all_sessions, path_filter);
     let total = filtered_sessions.len();
@@ -151,6 +169,7 @@ pub fn list_sessions(
     let has_more = offset.saturating_add(sessions.len()) < total;
     Ok(SessionListPage {
         paths,
+        searched_dirs,
         total,
         offset,
         limit: page_limit,
@@ -1627,6 +1646,27 @@ fn platform_enabled(id: &str, enabled: Option<&[String]>) -> bool {
 #[cfg(test)]
 mod platform_scope_tests {
     use super::*;
+
+    #[test]
+    fn claude_sidebar_keeps_zero_count_and_respects_disabled_agents() {
+        let mut spec = SessionPlatformSpec {
+            id: "claude-code",
+            display_name: "Claude Code",
+            count_sessions: || Ok(0),
+        };
+        let enabled = ["claude-code".to_string()];
+        assert_eq!(sidebar_count(&spec, Some(&enabled)), Some(0));
+        spec.count_sessions = || Err("unreadable".into());
+        assert_eq!(sidebar_count(&spec, Some(&enabled)), Some(0));
+        spec.count_sessions = || Ok(4);
+        assert_eq!(sidebar_count(&spec, None), Some(4));
+        spec.count_sessions = || panic!("disabled platform must not be scanned");
+        assert_eq!(sidebar_count(&spec, Some(&[])), None);
+        spec.id = "codex";
+        spec.count_sessions = || Ok(0);
+        assert_eq!(sidebar_count(&spec, None), None);
+    }
+
     #[test]
     fn disabled_platforms_are_excluded_before_reading() {
         let ids = vec!["grok-build".to_string(), "kimi-code".to_string()];

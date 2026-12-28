@@ -75,6 +75,9 @@ pub struct SessionStatsReport {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionListPage {
     pub paths: Vec<String>,
+    /// Transcript locations for an empty history, separate from project filters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub searched_dirs: Vec<String>,
     pub total: usize,
     pub offset: usize,
     pub limit: usize,

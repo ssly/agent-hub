@@ -133,6 +133,8 @@ pub struct HookEvent {
     pub agent: AgentKind,
     pub hook_event_name: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
     pub turn_id: String,
     pub source: SessionSource,
     pub cwd: Option<String>,
@@ -145,6 +147,9 @@ pub struct HookEvent {
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     pub session_id: String,
+    /// Claude Code can run with a different config directory from the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
     pub turn_id: String,
     pub source: SessionSource,
     pub status: RuntimeStatus,

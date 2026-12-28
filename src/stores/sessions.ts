@@ -31,6 +31,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   const selectedPlatformId = ref<string | null>(null)
   const selectedPathFilter = ref('all')
   const pathOptions = ref<string[]>(['all', 'unknown'])
+  const searchedDirs = ref<string[]>([])
   const sessionTotal = ref(0)
   const sessionOffset = ref(0)
   const hasMore = ref(false)
@@ -291,6 +292,7 @@ export const useSessionsStore = defineStore('sessions', () => {
         pagePaths.push(directoryFilter.value)
       }
       pathOptions.value = pagePaths
+      searchedDirs.value = Array.isArray(page?.searched_dirs) ? page.searched_dirs : []
       const pageSessions = Array.isArray(page?.sessions) ? page.sessions : []
       sessions.value = append ? [...sessions.value, ...pageSessions] : pageSessions
       sessionTotal.value = Number(page?.total) || sessions.value.length
@@ -301,6 +303,7 @@ export const useSessionsStore = defineStore('sessions', () => {
       if (request !== listRequest) return
       if (!append) {
         sessions.value = []
+        searchedDirs.value = []
         sessionTotal.value = 0
         hasMore.value = false
         loadError.value = e?.SyncError || e?.message || String(e)
@@ -382,6 +385,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     statsLoading.value = false
     clearSearch()
     sessions.value = []
+    searchedDirs.value = []
     previewSession.value = null
     messagesModalOpen.value = false
     resumeModalOpen.value = false
@@ -516,7 +520,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   return {
-    platforms, sessions, selectedPlatformId, selectedPathFilter, pathOptions,
+    platforms, sessions, selectedPlatformId, selectedPathFilter, pathOptions, searchedDirs,
     sessionTotal, sessionOffset, hasMore,
     isLoading, loadingMore, loadError,
     directoryFilter, setDirectoryFilter,

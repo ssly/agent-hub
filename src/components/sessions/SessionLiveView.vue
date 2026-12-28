@@ -301,6 +301,7 @@ onUnmounted(() => {
       :show="store.messagesModalOpen"
       :platform-id="sessionPlatform(store.modalSession)"
       :session-id="store.modalSession?.sessionId"
+      :monitor-session="store.modalSession"
       :title="store.modalSession?.userPrompt || undefined"
       :project-path="store.modalSession?.cwd"
       :started-at="store.modalSession?.updatedAt ? store.modalSession.updatedAt / 1000 : null"

@@ -114,7 +114,7 @@ const previewBadgeIcon = computed(() => sessionBadgeIcon(store.previewSession ||
  *  list's own message (one quiet line, no illustration, no second paragraph). */
 const paneEmptyTitle = computed(() => {
   if (store.sessions.length > 0 || pinnedLiveItems.value.length > 0) return t('session.preview_empty')
-  return store.directoryFilter ? t('session.path_filter_empty') : t('session.no_sessions')
+  return store.searchScope !== 'all' ? t('session.path_filter_empty') : t('session.no_sessions')
 })
 const paneEmptyHint = computed(() =>
   (store.sessions.length > 0 || pinnedLiveItems.value.length > 0) ? t('session.preview_empty_hint') : '',
@@ -236,7 +236,7 @@ const pinnedLiveItems = computed(() => {
             updated_at: live.updatedAt ? live.updatedAt / 1000 : 0,
             started_at: live.updatedAt ? live.updatedAt / 1000 : 0,
           }
-      return { live, mergedSession }
+      return { live, mergedSession: { ...mergedSession, monitorSession: live } }
     })
 })
 
@@ -823,8 +823,16 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
           </section>
 
           <!-- Session Cards -->
-          <div v-if="regularSessions.length === 0 && pinnedLiveItems.length === 0" class="py-8 text-center" style="color: var(--ink-3)">
-            {{ store.directoryFilter ? t('session.path_filter_empty') : t('session.no_sessions') }}
+          <div v-if="regularSessions.length === 0 && (!pinnedLiveItems.length || store.searchedDirs.length)" class="py-8 text-center" style="color: var(--ink-3)">
+            <template v-if="store.searchScope !== 'all'">{{ t('session.path_filter_empty') }}</template>
+            <template v-else-if="store.searchedDirs.length">
+              <p>{{ t('session.claude_no_history') }}</p>
+              <ul class="my-2 px-4 text-xs font-mono select-text break-all" style="color: var(--ink-2)">
+                <li v-for="dir in store.searchedDirs" :key="dir">{{ dir }}</li>
+              </ul>
+              <p class="px-4 text-xs">{{ t('session.claude_history_hint') }}</p>
+            </template>
+            <template v-else>{{ t('session.no_sessions') }}</template>
           </div>
 
           <div v-if="regularSessions.length > 0" class="session-list-grid">
@@ -917,6 +925,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
                 :active="true"
                 :platform-id="store.previewSession.platform_id || store.selectedPlatformId"
                 :session-id="store.previewSession.id"
+                :monitor-session="store.previewSession.monitorSession"
                 :project-path="store.previewSession.project_path"
                 :model="store.previewSession.model"
                 :tokens="store.previewSession.tokens_used"
@@ -943,6 +952,7 @@ function handleOpenSearchResult(result: SearchGroup, hit?: SearchHit) {
           :show="store.messagesModalOpen"
           :platform-id="store.activeSession?.platform_id || store.selectedPlatformId"
           :session-id="store.activeSession?.id"
+          :monitor-session="store.activeSession?.monitorSession"
           :title="store.activeSession?.title"
           :project-path="store.activeSession?.project_path"
           :model="store.activeSession?.model"

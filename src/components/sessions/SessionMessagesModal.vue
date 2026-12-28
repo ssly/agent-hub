@@ -6,6 +6,7 @@ import SessionMessagesPanel from '@/components/sessions/SessionMessagesPanel.vue
 import { formatInt } from '@/lib/utils'
 import { compactSessionPreview } from '@/lib/session-display'
 import type { SessionMessageStats } from '@/lib/api'
+import type { AgentSessionState } from '@/stores/session-monitor'
 
 // Modal chrome around the shared message panel: the Sessions browser uses it
 // on narrow windows (its wide layout previews in a side pane instead), the
@@ -14,6 +15,7 @@ const props = defineProps<{
   show: boolean
   platformId?: string | null
   sessionId?: string | null
+  monitorSession?: AgentSessionState | null
   title?: string
   projectPath?: string | null
   model?: string | null
@@ -58,6 +60,7 @@ watch(
       :active="show"
       :platform-id="platformId"
       :session-id="sessionId"
+      :monitor-session="monitorSession"
       :project-path="projectPath"
       :model="model"
       :tokens="tokens"

@@ -7,6 +7,7 @@ import { useToast } from '@/composables/useToast'
 import AppLoading from '@/components/ui/AppLoading.vue'
 import { formatInt, formatSessionTime } from '@/lib/utils'
 import * as api from '@/lib/api'
+import type { AgentSessionState } from '@/stores/session-monitor'
 
 const { showToast } = useToast()
 const copiedIdx = ref<number | null>(null)
@@ -418,6 +419,7 @@ const props = defineProps<{
   active: boolean
   platformId?: string | null
   sessionId?: string | null
+  monitorSession?: AgentSessionState | null
   projectPath?: string | null
   model?: string | null
   tokens?: number | null
@@ -459,6 +461,11 @@ const loading = ref(false)
 const loadingAll = ref(false)
 const hasMore = ref(false)
 const loadError = ref('')
+const locating = ref(false)
+const liveClaude = computed(() =>
+  props.platformId === 'claude-code' && props.monitorSession?.agent === 'claude'
+    && props.monitorSession.sessionId === props.sessionId ? props.monitorSession : null,
+)
 // Whole-session tally, counted by the backend (it pages the transcript the same
 // way this panel does, so the numbers match the bubbles below).
 const messageStats = ref<api.SessionMessageStats | null>(null)
@@ -526,7 +533,7 @@ async function loadMessages(full = false) {
   try {
     const all: SessionMsg[] = []
     do {
-      const batch = await api.getSessionMessages(platformId, sessionId, start + all.length, limit + 1)
+      const batch = await api.getSessionMessages(platformId, sessionId, start + all.length, limit + 1, !!liveClaude.value)
       if (current !== revision) return
       all.push(...batch)
       if (batch.length <= limit) break
@@ -535,6 +542,10 @@ async function loadMessages(full = false) {
     windowStart.value = start
     hasMore.value = !full && (start > 0 || all.length > limit)
     messages.value = full ? all : all.slice(0, limit)
+    if (liveClaude.value && !all.length) {
+      loadError.value = t('session.no_messages')
+      return
+    }
     // Full history is authoritative even when new messages arrived after search.
     if (!hasMore.value) {
       if (statsTimer) clearTimeout(statsTimer)
@@ -545,12 +556,18 @@ async function loadMessages(full = false) {
     }
   } catch (e: any) {
     if (current !== revision) return
-    const error = e?.SyncError || e?.message || String(e)
+    const error = e?.NotFound && liveClaude.value ? t('session.claude_missing_file')
+      : e?.SyncError || e?.NotFound || e?.message || String(e)
     if (full) showToast(error, 'error')
     else loadError.value = error
     return
   } finally {
     if (current === revision) {
+      if (loadError.value) {
+        clearLoadTimers()
+        messageStats.value = null
+        emit('stats', null)
+      }
       loading.value = false
       loadingAll.value = false
     }
@@ -659,7 +676,7 @@ async function loadMessageStats() {
   const platformId = props.platformId
   const sessionId = props.sessionId
   try {
-    const stats = await api.getSessionMessageStats(platformId, sessionId)
+    const stats = await api.getSessionMessageStats(platformId, sessionId, !!liveClaude.value)
     // A slower answer for a session the user already left must not land.
     if (current !== revision || !hasMore.value && !loading.value || props.platformId !== platformId || props.sessionId !== sessionId) return
     messageStats.value = stats
@@ -695,6 +712,29 @@ function resetAndLoad() {
   } else scheduleStats()
 }
 
+async function retryClaudeHistory(pickFolder: boolean) {
+  if (locating.value || !liveClaude.value || !props.sessionId) return
+  const current = revision
+  if (pickFolder) {
+    locating.value = true
+    try {
+      const selected = await api.locateClaudeTranscript(props.sessionId)
+      if (!selected || current !== revision) return
+    } catch (e: any) {
+      if (current === revision) {
+        loadError.value = e?.NotFound ? t('session.claude_wrong_folder')
+          : e?.SyncError || e?.message || String(e)
+      }
+      return
+    } finally {
+      locating.value = false
+    }
+  }
+  revision++
+  clearLoadTimers()
+  resetAndLoad()
+}
+
 // A preview pane reloads whenever the reader picks another row, and clicking
 // through a list is fast. Both backend reads are therefore debounced, so ten
 // clicks cost one load and one count instead of ten of each — the tally in
@@ -727,7 +767,7 @@ function scheduleStats() {
 }
 
 watch(
-  () => [props.active, props.platformId, props.sessionId, props.targetOrdinal] as const,
+  () => [props.active, props.platformId, props.sessionId, props.targetOrdinal, !!liveClaude.value] as const,
   ([open, platformId, sessionId]) => {
     revision++
     clearLoadTimers()
@@ -899,6 +939,21 @@ onUnmounted(() => {
 
       <div ref="msgListRef" class="ah-msg-list h-full" @scroll="handleListScroll">
         <AppLoading v-if="loading" class="py-8">{{ t('session.loading_messages') }}</AppLoading>
+        <div v-else-if="liveClaude && loadError" class="px-3 py-5 space-y-3 text-sm">
+          <p role="status" style="color: var(--ink-2)">{{ loadError }}</p>
+          <p class="text-xs select-text break-all" style="color: var(--ink-3)">
+            {{ t('session.claude_locate_hint', { id: sessionId }) }}
+          </p>
+          <div class="flex gap-2 flex-wrap">
+            <button class="btn btn-primary btn-sm" :disabled="locating" @click="retryClaudeHistory(true)">{{ t('session.claude_locate_folder') }}</button>
+            <button class="btn btn-secondary btn-sm" :disabled="locating" @click="retryClaudeHistory(false)">{{ t('session.claude_retry') }}</button>
+          </div>
+          <template v-if="liveClaude.userPrompt || liveClaude.assistantReply">
+            <p class="pt-3 border-t text-xs" style="border-color: var(--hairline); color: var(--ink-3)">{{ t('session.claude_snapshot_only') }}</p>
+            <div v-if="liveClaude.userPrompt" class="select-text whitespace-pre-wrap break-words"><strong class="block text-xs mb-1">{{ t('session.role_user') }}</strong>{{ liveClaude.userPrompt }}</div>
+            <div v-if="liveClaude.assistantReply" class="select-text whitespace-pre-wrap break-words"><strong class="block text-xs mb-1">{{ t('session.role_assistant') }}</strong>{{ liveClaude.assistantReply }}</div>
+          </template>
+        </div>
         <div v-else-if="loadError" class="text-center py-8" style="color: var(--danger)">
           {{ loadError }}
         </div>

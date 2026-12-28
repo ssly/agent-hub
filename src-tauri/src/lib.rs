@@ -281,6 +281,7 @@ pub fn run() {
             commands::resume_session,
             commands::get_session_resume_preview,
             commands::get_session_messages,
+            commands::locate_claude_transcript,
             commands::search_session_messages,
             commands::cancel_session_search,
             commands::get_session_message_stats,

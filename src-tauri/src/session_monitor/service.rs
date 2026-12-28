@@ -69,6 +69,51 @@ impl<R: Runtime> SessionMonitorService<R> {
             .unwrap_or_default()
     }
 
+    // Copy only path hints under the lock. File access happens after releasing it.
+    pub fn claude_transcripts(&self, session_id: &str) -> Vec<(String, String)> {
+        let Some(slot) = self.slots.get(&AgentKind::Claude) else {
+            return Vec::new();
+        };
+        let Ok(state) = slot.snapshot.lock() else {
+            return Vec::new();
+        };
+        if !state
+            .sessions
+            .iter()
+            .any(|row| row.session_id == session_id)
+        {
+            return Vec::new();
+        }
+        state
+            .sessions
+            .iter()
+            .filter_map(|row| Some((row.session_id.clone(), row.transcript_path.clone()?)))
+            .collect()
+    }
+
+    pub fn remember_claude_transcript(&self, session_id: &str, path: String) -> Result<(), String> {
+        let slot = self
+            .slots
+            .get(&AgentKind::Claude)
+            .ok_or("Claude monitor unavailable")?;
+        let mut state = slot
+            .snapshot
+            .lock()
+            .map_err(|_| "Claude monitor unavailable")?;
+        let mut next = state.clone();
+        let row = next
+            .sessions
+            .iter_mut()
+            .find(|row| row.session_id == session_id)
+            .ok_or("Claude monitor entry expired")?;
+        row.transcript_path = Some(path);
+        next.revision = next.revision.saturating_add(1);
+        persist_snapshot(&slot.state_path, &next)?;
+        *state = next;
+        let _ = self._app.emit(AgentKind::Claude.changed_event(), &*state);
+        Ok(())
+    }
+
     /// Manually delete one session row. No-op when the id is unknown.
     pub fn remove_session(&self, agent: AgentKind, session_id: &str) -> Result<(), String> {
         let Some(slot) = self.slots.get(&agent) else {
@@ -315,6 +360,9 @@ fn apply_event(snapshot: &mut MonitorSnapshot, event: HookEvent) {
         if event.cwd.is_some() {
             session.cwd = event.cwd;
         }
+        if event.agent == AgentKind::Claude && event.transcript_path.is_some() {
+            session.transcript_path = event.transcript_path;
+        }
         if event.user_prompt.is_some() {
             session.user_prompt = event.user_prompt;
             session.assistant_reply = None;
@@ -330,6 +378,7 @@ fn apply_event(snapshot: &mut MonitorSnapshot, event: HookEvent) {
     } else {
         snapshot.sessions.push(SessionState {
             session_id: event.session_id,
+            transcript_path: event.transcript_path,
             turn_id: event.turn_id,
             source: event.source,
             status,
@@ -483,6 +532,7 @@ mod tests {
             agent: AgentKind::Codex,
             hook_event_name: name.to_string(),
             session_id: "session-1".to_string(),
+            transcript_path: None,
             turn_id: "turn-1".to_string(),
             source: SessionSource::Terminal,
             cwd: Some("/tmp/project".to_string()),
@@ -490,6 +540,35 @@ mod tests {
             assistant_reply: reply.map(ToOwned::to_owned),
             occurred_at: 42,
         }
+    }
+
+    #[test]
+    fn claude_transcript_survives_later_events_and_restart_without_breaking_old_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_file = tmp.path().join("claude-state.json");
+        let mut snapshot = MonitorSnapshot::default();
+        let mut prompt = event("UserPromptSubmit", Some("question"), None);
+        prompt.agent = AgentKind::Claude;
+        let path = r"D:\用户\.claude\projects\D--repo\session-1.jsonl";
+        prompt.transcript_path = Some(path.to_string());
+        apply_event(&mut snapshot, prompt);
+        let mut stop = event("Stop", None, Some("answer"));
+        stop.agent = AgentKind::Claude;
+        let old_json = serde_json::to_value(&stop).unwrap();
+        assert!(old_json.get("transcriptPath").is_none());
+        apply_event(&mut snapshot, serde_json::from_value(old_json).unwrap());
+        persist_snapshot(&state_file, &snapshot).unwrap();
+        let saved = load_snapshot(&state_file);
+        assert_eq!(saved.sessions[0].transcript_path.as_deref(), Some(path));
+        assert_eq!(saved.sessions[0].assistant_reply.as_deref(), Some("answer"));
+        let mut old = serde_json::to_value(saved).unwrap();
+        old["sessions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("transcriptPath");
+        let legacy: MonitorSnapshot = serde_json::from_value(old).unwrap();
+        assert!(legacy.sessions[0].transcript_path.is_none());
+        assert_eq!(legacy.sessions[0].user_prompt.as_deref(), Some("question"));
     }
 
     #[test]
@@ -820,6 +899,7 @@ mod tests {
             sessions: vec![
                 SessionState {
                     session_id: "running".to_string(),
+                    transcript_path: None,
                     turn_id: "turn-1".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Running,
@@ -831,6 +911,7 @@ mod tests {
                 },
                 SessionState {
                     session_id: "failed".to_string(),
+                    transcript_path: None,
                     turn_id: "turn-2".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Waiting,
@@ -842,6 +923,7 @@ mod tests {
                 },
                 SessionState {
                     session_id: "completed".to_string(),
+                    transcript_path: None,
                     turn_id: "turn-3".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Ended,
@@ -875,6 +957,7 @@ mod tests {
             sessions: vec![
                 SessionState {
                     session_id: "stale-running".to_string(),
+                    transcript_path: None,
                     turn_id: "t1".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Running,
@@ -886,6 +969,7 @@ mod tests {
                 },
                 SessionState {
                     session_id: "stale-waiting".to_string(),
+                    transcript_path: None,
                     turn_id: "t2".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Waiting,
@@ -897,6 +981,7 @@ mod tests {
                 },
                 SessionState {
                     session_id: "fresh-running".to_string(),
+                    transcript_path: None,
                     turn_id: "t3".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Running,
@@ -908,6 +993,7 @@ mod tests {
                 },
                 SessionState {
                     session_id: "old-unread".to_string(),
+                    transcript_path: None,
                     turn_id: "t4".to_string(),
                     source: SessionSource::Terminal,
                     status: RuntimeStatus::Ended,

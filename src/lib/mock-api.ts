@@ -394,7 +394,8 @@ export async function getSessionResumePreview(platformId: string, sessionId: str
     last_assistant_message: '已完成重构,逻辑抽到了 useSessionList 里,组件只负责渲染。',
   }
 }
-export async function getSessionMessages(_platformId?: string, _sessionId?: string, offset = 0, limit = 500) {
+export async function locateClaudeTranscript(_sessionId: string) { return false }
+export async function getSessionMessages(_platformId?: string, _sessionId?: string, offset = 0, limit = 500, _fromMonitor = false) {
   await delay();
   const now = Date.now();
   return [
@@ -441,7 +442,7 @@ export async function exportSessionsHtml(
   }
   return { path: outputPath, session_count: sessionIds.length, message_count: sessionIds.length * 2 }
 }
-export async function getSessionMessageStats(_platformId: string, _sessionId: string) {
+export async function getSessionMessageStats(_platformId: string, _sessionId: string, _fromMonitor = false) {
   await delay()
   return { total: 8, user: 4, assistant: 4 }
 }

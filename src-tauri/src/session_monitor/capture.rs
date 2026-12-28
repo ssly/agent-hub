@@ -293,6 +293,12 @@ fn capture_stdin_event(agent: AgentKind) -> Result<(), String> {
         event_id: event_id.clone(),
         agent,
         hook_event_name: event_name.to_string(),
+        transcript_path: if agent == AgentKind::Claude {
+            string_field_any(&input, &["transcript_path", "transcriptPath"])
+                .and_then(|raw| crate::session::claude::hook_transcript_path(&raw, &session_id))
+        } else {
+            None
+        },
         session_id,
         turn_id,
         source,

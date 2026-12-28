@@ -105,6 +105,26 @@ test('catalog shares pending reads, counts native matches, and refreshes after e
   assert.deepEqual(plugins.searchResults, [])
 })
 
+test('Claude Code stays selectable with no history and clears folder hints on scope changes', async () => {
+  const sessions = storeModule('sessions').useSessionsStore()
+  const dir = String.raw`C:\Users\测试\.claude\projects`
+  api.listSessionPlatforms = async () => [{ id: 'claude-code', display_name: 'Claude Code', session_count: 0 }]
+  api.listSessions = async (id, filter) => ({
+    sessions: [], total: 0,
+    searched_dirs: id === 'claude-code' && filter === 'all' ? [dir] : undefined,
+  })
+  await sessions.refreshPlatforms()
+  assert.equal(sessions.selectedPlatformId, 'claude-code')
+  assert.equal(sessions.platforms[0].session_count, 0)
+  assert.deepEqual(sessions.searchedDirs, [dir])
+  await sessions.setDirectoryFilter('D:\\workspace')
+  assert.deepEqual(sessions.searchedDirs, [])
+  await sessions.setDirectoryFilter(null)
+  assert.deepEqual(sessions.searchedDirs, [dir])
+  await sessions.selectPlatform('codex')
+  assert.deepEqual(sessions.searchedDirs, [])
+})
+
 test('batch selection carries physical identities and switching scope cancels target discovery', async () => {
   const skills = storeModule('skills').useSkillsStore()
   skills.clearPlatform('dsh')

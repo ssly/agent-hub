@@ -844,13 +844,50 @@ pub fn get_session_resume_preview(
 
 #[tauri::command(async)]
 pub fn get_session_messages(
+    monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
     platform_id: String,
     session_id: String,
     offset: u32,
     limit: u32,
+    from_monitor: Option<bool>,
 ) -> Result<Vec<session::SessionMessage>, CommandError> {
+    if platform_id == "claude-code" && from_monitor == Some(true) {
+        let path =
+            session::claude::monitor_file(&session_id, &monitor.claude_transcripts(&session_id))
+                .map_err(CommandError::NotFound)?;
+        return session::claude::read_claude_messages_from_file(
+            &path,
+            offset as usize,
+            limit as usize,
+        )
+        .map_err(CommandError::SyncError);
+    }
     session::get_session_messages(&platform_id, &session_id, offset as usize, limit as usize)
         .map_err(CommandError::SyncError)
+}
+
+/// Let the user reconnect an older monitor card without giving the webview a
+/// general-purpose API to open a path. The selected directory is read-only.
+#[tauri::command(async)]
+pub fn locate_claude_transcript(
+    app: tauri::AppHandle,
+    monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
+    session_id: String,
+) -> Result<bool, CommandError> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(folder) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(false);
+    };
+    let folder = folder
+        .into_path()
+        .map_err(|err| CommandError::SyncError(err.to_string()))?;
+    let path = session::claude::locate_in_folder(&folder, &session_id)
+        .ok_or_else(|| CommandError::NotFound(session_id.clone()))?;
+    fs::File::open(&path).map_err(|err| CommandError::SyncError(err.to_string()))?;
+    monitor
+        .remember_claude_transcript(&session_id, path.to_string_lossy().into_owned())
+        .map_err(CommandError::SyncError)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -871,9 +908,17 @@ pub fn search_session_messages(
 /// Message tally for one session — the detail footer's "N messages · AI · me".
 #[tauri::command(async)]
 pub fn get_session_message_stats(
+    monitor: tauri::State<'_, crate::session_monitor::ServiceHandle>,
     platform_id: String,
     session_id: String,
+    from_monitor: Option<bool>,
 ) -> Result<session::SessionMessageStats, CommandError> {
+    if platform_id == "claude-code" && from_monitor == Some(true) {
+        let path =
+            session::claude::monitor_file(&session_id, &monitor.claude_transcripts(&session_id))
+                .map_err(CommandError::NotFound)?;
+        return session::claude::monitor_stats(&path).map_err(CommandError::SyncError);
+    }
     session::count_session_messages(&platform_id, &session_id).map_err(CommandError::SyncError)
 }
 

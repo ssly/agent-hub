@@ -135,8 +135,10 @@ export interface SessionResumePreview {
 }
 export const getSessionResumePreview = (platformId: string, sessionId: string, projectPath: string) =>
   invoke<SessionResumePreview>('get_session_resume_preview', { platformId, sessionId, projectPath })
-export const getSessionMessages = (platformId: string, sessionId: string, offset: number, limit: number) =>
-  invoke<any[]>('get_session_messages', { platformId, sessionId, offset, limit })
+export const getSessionMessages = (platformId: string, sessionId: string, offset: number, limit: number, fromMonitor = false) =>
+  invoke<any[]>('get_session_messages', { platformId, sessionId, offset, limit, fromMonitor })
+export const locateClaudeTranscript = (sessionId: string) =>
+  invoke<boolean>('locate_claude_transcript', { sessionId })
 export const deleteSession = (platformId: string, sessionId: string) =>
   invoke<void>('delete_session', { platformId, sessionId })
 export const deleteSessions = (platformId: string, sessionIds: string[]) =>
@@ -236,8 +238,8 @@ export interface SessionStatsReport {
   inactive_agents: number
 }
 
-export const getSessionMessageStats = (platformId: string, sessionId: string) =>
-  invoke<SessionMessageStats>('get_session_message_stats', { platformId, sessionId })
+export const getSessionMessageStats = (platformId: string, sessionId: string, fromMonitor = false) =>
+  invoke<SessionMessageStats>('get_session_message_stats', { platformId, sessionId, fromMonitor })
 
 export const getSessionStats = (days: number, pathFilter?: string | null) =>
   invoke<SessionStatsReport>('get_session_stats', { days, pathFilter: pathFilter || null })
