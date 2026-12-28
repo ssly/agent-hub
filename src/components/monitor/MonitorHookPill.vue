@@ -186,7 +186,7 @@ onUnmounted(() => {
         <div class="monitor-hook-popover__title">
           {{ hookInstalled
             ? t(usesPlugin ? 'session_monitor.plugin_installed' : 'session_monitor.hook_installed', { agent: agentLabel() })
-            : t(usesPlugin ? 'session_monitor.plugin_missing' : 'session_monitor.hook_missing', { agent: agentLabel() }) }}
+            : `${agentLabel()} · ${t('session.hook_pill_outdated')}` }}
         </div>
         <div v-if="hookStatus?.configPath" class="monitor-hook-popover__path font-mono">
           {{ hookStatus.configPath }}

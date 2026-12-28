@@ -8,6 +8,19 @@ use crate::paths::join_relative;
 
 const RETENTION_SECS: u64 = 7 * 24 * 3600;
 
+// Windows resolves dirs::home_dir() through the profile known folder, even
+// when the child process overrides HOME and USERPROFILE. Never fall back
+// to that directory in a unit test.
+#[cfg(test)]
+static TEST_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn trash_dir() -> PathBuf {
+    let home = TEST_HOME.get().expect("uninitialized trash test home");
+    join_relative(home.clone(), ".agent-hub/trash")
+}
+
+#[cfg(not(test))]
 fn trash_dir() -> PathBuf {
     join_relative(
         dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
@@ -302,26 +315,36 @@ pub fn list_trash() -> Result<Vec<TrashItem>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::sync::Mutex;
 
-    // Tests modify HOME env var which is not thread-safe; serialize them
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// Execute a test body inside a child test process whose HOME points to a
     /// fresh temporary directory, so parallel tests never observe a mutated HOME.
     fn with_isolated_home(test_name: &str, body: impl FnOnce(&std::path::Path)) {
-        if std::env::var_os("AGENT_HUB_TRASH_ISOLATED_HOME").is_some() {
-            let home = dirs::home_dir().expect("isolated HOME must be set");
+        if let Some(path) = std::env::var_os("AGENT_HUB_TRASH_ISOLATED_HOME") {
+            let home = PathBuf::from(path);
+            assert!(home.is_absolute() && home.ends_with("home"));
+            for key in ["HOME", "USERPROFILE"] {
+                assert_eq!(std::env::var_os(key).as_deref(), Some(home.as_os_str()));
+            }
+            // The Unix MCP fixture also resolves its config through dirs.
+            #[cfg(unix)]
+            assert_eq!(dirs::home_dir().as_deref(), Some(home.as_path()));
+            // Fail closed on inherited flags, real profiles or reused roots.
+            fs::create_dir(&home).expect("trash tests require a fresh private home");
+            TEST_HOME.set(home.clone()).unwrap();
+            assert_eq!(trash_dir(), home.join(".agent-hub").join("trash"));
             body(&home);
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test_name, "--nocapture"])
-            .env("HOME", dir.path())
-            .env("USERPROFILE", dir.path())
-            .env("AGENT_HUB_TRASH_ISOLATED_HOME", "1")
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("AGENT_HUB_TRASH_ISOLATED_HOME", &home)
             .status()
             .expect("spawn isolated trash test");
         assert!(
@@ -369,8 +392,7 @@ mod tests {
             add_item(item).unwrap();
             let skill_dir = skills_dir().join("test-id-2");
             fs::create_dir_all(&skill_dir).unwrap();
-            let mut file = fs::File::create(skill_dir.join("SKILL.md")).unwrap();
-            file.write_all(b"test content").unwrap();
+            fs::write(skill_dir.join("SKILL.md"), b"test content").unwrap();
             assert_eq!(list_trash().unwrap().len(), 1);
             assert!(skill_dir.exists());
             permanently_delete_item("test-id-2").unwrap();

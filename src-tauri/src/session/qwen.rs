@@ -418,7 +418,12 @@ mod tests {
 
     #[test]
     fn sanitize_cwd_replaces_non_alphanumeric_with_dash() {
-        assert_eq!(sanitize_cwd("/Users/foo/bar"), "-Users-foo-bar");
+        let expected = if cfg!(target_os = "windows") {
+            "-users-foo-bar"
+        } else {
+            "-Users-foo-bar"
+        };
+        assert_eq!(sanitize_cwd("/Users/foo/bar"), expected);
         assert_eq!(sanitize_cwd("a.b_c d"), "a-b-c-d");
         assert_eq!(sanitize_cwd("already-clean"), "already-clean");
     }

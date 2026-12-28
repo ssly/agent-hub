@@ -913,6 +913,13 @@ fn read_existing(path: &Path) -> Result<String, String> {
 const PI_EXTENSION: &str = include_str!("../../resources/pi-monitor.ts");
 const PI_COMMAND: &str = "agent-hub-pi-monitor";
 
+// Older Windows builds embedded a CRLF checkout. Match only the exact first
+// line, keeping the original bytes for preview hashes and file updates.
+fn is_managed_pi_extension(content: &str) -> bool {
+    content.starts_with("// Agent Hub Pi monitor\n")
+        || content.starts_with("// Agent Hub Pi monitor\r\n")
+}
+
 fn pi_hook_status() -> Result<HookStatus, String> {
     let path = config_path(AgentKind::Pi)?;
     let current = read_existing(&path)?;
@@ -921,7 +928,7 @@ fn pi_hook_status() -> Result<HookStatus, String> {
         installed,
         config_path: path.display().to_string(),
         command: PI_COMMAND.into(),
-        managed_handler_count: usize::from(current.starts_with("// Agent Hub Pi monitor")),
+        managed_handler_count: usize::from(is_managed_pi_extension(&current)),
         issue: (!installed && !current.is_empty()).then(|| "Pi 监听扩展与当前版本不一致。".into()),
     })
 }
@@ -947,7 +954,7 @@ fn update_pi_extension(path: &Path, action: HookAction, expected: &str) -> Resul
     if content_hash(&before) != expected {
         return Err("Pi 监听扩展已发生变化，请重新预览。".into());
     }
-    if path.is_symlink() || (path.exists() && !before.starts_with("// Agent Hub Pi monitor\n")) {
+    if path.is_symlink() || (path.exists() && !is_managed_pi_extension(&before)) {
         return Err(format!("无法修改非 Agent Hub 文件 {}", path.display()));
     }
     match action {
@@ -973,6 +980,46 @@ fn pi_extension_preserves_foreign_files_and_checks_preview() {
     fs::write(&path, "other").unwrap();
     assert!(update_pi_extension(&path, HookAction::Install, &content_hash("other")).is_err());
     assert_eq!(read_existing(&path).unwrap(), "other");
+}
+
+#[test]
+fn pi_extension_upgrades_legacy_windows_copy_then_uninstalls() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("agent-hub-pi-monitor.ts");
+    let legacy = "// Agent Hub Pi monitor\r\n// previous version\r\n";
+    fs::write(&path, legacy).unwrap();
+    update_pi_extension(&path, HookAction::Install, &content_hash(legacy)).unwrap();
+    assert_eq!(read_existing(&path).unwrap(), PI_EXTENSION);
+    assert!(update_pi_extension(&path, HookAction::Uninstall, &content_hash(legacy)).is_err());
+    update_pi_extension(&path, HookAction::Uninstall, &content_hash(PI_EXTENSION)).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn pi_extension_accepts_lf_and_crlf_but_checks_the_original_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("agent-hub-pi-monitor.ts");
+    let lf = PI_EXTENSION.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    for (content, stale) in [(&lf, &crlf), (&crlf, &lf)] {
+        fs::write(&path, content).unwrap();
+        assert!(update_pi_extension(&path, HookAction::Uninstall, &content_hash(stale)).is_err());
+        assert_eq!(read_existing(&path).unwrap(), *content);
+        update_pi_extension(&path, HookAction::Uninstall, &content_hash(content)).unwrap();
+        assert!(!path.exists());
+    }
+    for foreign in [
+        "// Agent Hub Pi monitor",
+        "// Agent Hub Pi monitor\rother",
+        "// Agent Hub Pi monitor \r\n",
+        "// Agent Hub Pi monitor-fake\n",
+    ] {
+        fs::write(&path, foreign).unwrap();
+        for action in [HookAction::Install, HookAction::Uninstall] {
+            assert!(update_pi_extension(&path, action, &content_hash(foreign)).is_err());
+            assert_eq!(read_existing(&path).unwrap(), foreign);
+        }
+    }
 }
 
 // --- Cursor (direct JSON hook entries) ------------------------------------
