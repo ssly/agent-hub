@@ -201,28 +201,6 @@ jobs:
             exit 1
           fi
 
-          # Normalize updater manifest URLs (Agent.Hub_ -> agent-hub_)
-          sed -i -E 's/Agent(\.|%20|\+| )Hub_/agent-hub_/g' latest.json
-
-          if grep -qE 'Agent(\.|%20|\+| )Hub_' latest.json; then
-            echo "❌ Unnormalized Agent Hub URL remains in latest.json"
-            cat latest.json
-            exit 1
-          fi
-
-          # Require all 3 platforms with non-empty url and signature
-          jq -e '
-            (.platforms["darwin-aarch64"].url // "") != "" and
-            (.platforms["darwin-aarch64"].signature // "") != "" and
-            (.platforms["darwin-x86_64"].url // "") != "" and
-            (.platforms["darwin-x86_64"].signature // "") != "" and
-            (.platforms["windows-x86_64"].url // "") != "" and
-            (.platforms["windows-x86_64"].signature // "") != ""
-          ' latest.json > /dev/null
-
-          echo "✅ Validated latest.json platforms:"
-          jq -r '.platforms | to_entries[] | "  - \(.key): \(.value.url)"' latest.json
-
           # Rename files matching Agent.Hub_* or "Agent Hub_*" to agent-hub_*
           shopt -s nullglob
           for f in Agent*Hub_*; do
@@ -235,6 +213,62 @@ jobs:
               fi
             fi
           done
+
+          # Resolve final updater asset filenames present in WORKDIR
+          aarch64_asset=(agent-hub_*aarch64.app.tar.gz)
+          x64_asset=(agent-hub_*x64.app.tar.gz)
+          win_asset=(agent-hub_*x64-setup.exe)
+          if [ "${#aarch64_asset[@]}" -eq 0 ] || [ "${#x64_asset[@]}" -eq 0 ] || [ "${#win_asset[@]}" -eq 0 ]; then
+            echo "❌ Missing one or more updater archive assets in $TAG"
+            ls -la
+            exit 1
+          fi
+
+          BASE_URL="https://github.com/${GH_REPO}/releases/download/${TAG}"
+          AARCH64_URL="${BASE_URL}/${aarch64_asset[0]}"
+          X64_URL="${BASE_URL}/${x64_asset[0]}"
+          WIN_URL="${BASE_URL}/${win_asset[0]}"
+
+          # Rewrite latest.json URLs to canonical public browser download URLs
+          # (tauri-action@v1 writes api.github.com/repos/.../releases/assets/<id>
+          # for draft releases, which breaks after asset rename and for Tauri updater).
+          jq \
+            --arg aarch64_url "$AARCH64_URL" \
+            --arg x64_url "$X64_URL" \
+            --arg win_url "$WIN_URL" '
+            (if .platforms["darwin-aarch64"] then .platforms["darwin-aarch64"].url = $aarch64_url else . end) |
+            (if .platforms["darwin-aarch64-app"] then .platforms["darwin-aarch64-app"].url = $aarch64_url else . end) |
+            (if .platforms["darwin-x86_64"] then .platforms["darwin-x86_64"].url = $x64_url else . end) |
+            (if .platforms["darwin-x86_64-app"] then .platforms["darwin-x86_64-app"].url = $x64_url else . end) |
+            (if .platforms["windows-x86_64"] then .platforms["windows-x86_64"].url = $win_url else . end) |
+            (if .platforms["windows-x86_64-nsis"] then .platforms["windows-x86_64-nsis"].url = $win_url else . end)
+          ' latest.json > latest.normalized.json
+          mv latest.normalized.json latest.json
+
+          # Require all 3 platforms with non-empty url and signature, and enforce
+          # canonical lowercase browser download URLs on every platform entry.
+          PREFIX="${BASE_URL}/agent-hub_"
+          jq -e --arg prefix "$PREFIX" '
+            (.platforms["darwin-aarch64"].url // "") != "" and
+            (.platforms["darwin-aarch64"].signature // "") != "" and
+            (.platforms["darwin-x86_64"].url // "") != "" and
+            (.platforms["darwin-x86_64"].signature // "") != "" and
+            (.platforms["windows-x86_64"].url // "") != "" and
+            (.platforms["windows-x86_64"].signature // "") != "" and
+            ([.platforms | to_entries[].value.url] | all(startswith($prefix)))
+          ' latest.json > /dev/null
+
+          # Verify every referenced asset basename exists in WORKDIR
+          while IFS= read -r url; do
+            asset_file=$(basename "$url")
+            if [ ! -f "$asset_file" ]; then
+              echo "❌ Asset referenced by latest.json is missing: $asset_file ($url)"
+              exit 1
+            fi
+          done < <(jq -r '.platforms | to_entries[].value.url' latest.json | sort -u)
+
+          echo "✅ Validated latest.json platforms:"
+          jq -r '.platforms | to_entries[] | "  - \(.key): \(.value.url)"' latest.json
 
           # Upload renamed assets and updated manifest back to the release
           for f in *; do
